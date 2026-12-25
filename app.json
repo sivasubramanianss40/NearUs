@@ -1,0 +1,42 @@
+{
+  "expo": {
+    "name": "NearUs",
+    "slug": "nearus",
+    "scheme": "nearus",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "newArchEnabled": true,
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      "expo-notifications",
+      "expo-image-picker",
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "NearUs uses your location to share your current place with your partner when you turn sharing on."
+        }
+      ]
+    ],
+    "experiments": {
+      "typedRoutes": true
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "app.nearus.mobile"
+    },
+    "android": {
+      "package": "app.nearus.mobile",
+      "edgeToEdgeEnabled": true
+    },
+    "extra": {
+      "eas": {
+        "projectId": "875273e6-d95a-4998-9b63-b77015d98ec6"
+      },
+      "router": {
+        "origin": false
+      }
+    }
+  }
+}
