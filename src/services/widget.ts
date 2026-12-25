@@ -1,6 +1,6 @@
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
-import { requireNativeModule } from 'expo-modules-core';
+import { requireNativeModule } from 'expo';
 
 type NativeWidget = {
   update(partnerName: string, lastTouch: string, showDetails: boolean): Promise<void>;

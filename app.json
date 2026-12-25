@@ -27,8 +27,7 @@
       "bundleIdentifier": "app.nearus.mobile"
     },
     "android": {
-      "package": "app.nearus.mobile",
-      "edgeToEdgeEnabled": true
+      "package": "app.nearus.mobile"
     },
     "extra": {
       "eas": {
