@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { InteractionManager, StyleSheet, Text, View } from 'react-native';
 import { router, useFocusEffect, type Href } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -41,6 +41,7 @@ export default function LiveScreen() {
 
   const [partnerId, setPartnerId] = useState<string | null>(null);
   const [partnerName, setPartnerName] = useState<string>('your partner');
+  const [hydrated, setHydrated] = useState(false);
   const [liveState, setLiveState] = useState<MutualLiveCheckinState>(emptyState);
   const [facing, setFacing] = useState<'front' | 'back'>('front');
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -49,28 +50,67 @@ export default function LiveScreen() {
 
   const firstNamePartner = partnerName.trim().split(' ')[0] || 'your partner';
 
+  const resolveCachedPartnerId = (cached: Awaited<ReturnType<typeof readCachedAccount>>) => {
+    if (!cached) return null;
+    if (cached.partnerId) return cached.partnerId;
+    if (cached.pairing) {
+      return cached.pairing.user_one === cached.userId
+        ? cached.pairing.user_two
+        : cached.pairing.user_one;
+    }
+    return null;
+  };
+
+  // Pre-hydrate immediately on mount (live tab is pre-mounted) so "Pair first" never flashes.
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const cached = await readCachedAccount();
+        if (!active || !cached) return;
+        const pId = resolveCachedPartnerId(cached);
+        if (pId) {
+          setPartnerId(pId);
+          setPartnerName(cached.partnerName ?? 'your partner');
+        }
+        const local = await loadMutualLiveCheckinState(cached.userId, pId).catch(() => null);
+        if (active && local) setLiveState(local);
+      } finally {
+        if (active) setHydrated(true);
+      }
+    })();
+    return () => { active = false; };
+  }, []);
+
   const refresh = useCallback(async () => {
     try {
       const cached = await readCachedAccount();
-      if (cached) {
-        setPartnerId(cached.partnerId);
+      const cachedPartnerId = resolveCachedPartnerId(cached);
+      if (cached && cachedPartnerId) {
+        setPartnerId(cachedPartnerId);
         setPartnerName(cached.partnerName ?? 'your partner');
-        const local = await loadMutualLiveCheckinState(cached.userId, cached.partnerId);
-        setLiveState(local);
+        const local = await loadMutualLiveCheckinState(cached.userId, cachedPartnerId).catch(() => null);
+        if (local) setLiveState(local);
       }
 
       if (!supabase) return;
       const user = await resolveConnectedUser();
       if (!user) return;
-      const pairing = await loadPairing(user.id).catch(() => null);
-      const pId = pairing
-        ? (pairing.pairing.user_one === user.id ? pairing.pairing.user_two : pairing.pairing.user_one)
-        : null;
-      setPartnerId(pId);
-      setPartnerName(pairing?.partner.display_name ?? 'your partner');
-      const state = await loadMutualLiveCheckinState(user.id, pId);
-      setLiveState(state);
+      // Only overwrite partnerId when loadPairing succeeds; keep cached state on network errors.
+      try {
+        const pairing = await loadPairing(user.id);
+        const pId = pairing
+          ? (pairing.pairing.user_one === user.id ? pairing.pairing.user_two : pairing.pairing.user_one)
+          : null;
+        setPartnerId(pId);
+        setPartnerName(pairing?.partner.display_name ?? 'your partner');
+        const state = await loadMutualLiveCheckinState(user.id, pId).catch(() => null);
+        if (state) setLiveState(state);
+      } catch {
+        // Keep existing cached partnerId & liveState during transient network errors.
+      }
     } finally {
+      setHydrated(true);
       setRefreshing(false);
     }
   }, []);
@@ -213,7 +253,7 @@ export default function LiveScreen() {
           </ScalePressable>
         </View>
 
-        {!partnerId ? (
+        {!partnerId && !hydrated ? null : !partnerId ? (
           <View style={styles.card}>
             <View style={styles.iconCircle}>
               <Ionicons name="radio-outline" size={20} color={colors.accent} />
