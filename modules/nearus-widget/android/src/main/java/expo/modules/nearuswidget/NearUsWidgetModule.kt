@@ -49,6 +49,7 @@ class NearUsWidgetModule : Module() {
       } else {
         RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
           ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+          ?: return
       }
 
       try {
@@ -124,7 +125,7 @@ class NearUsWidgetModule : Module() {
       refreshAll(context)
     }
 
-    AsyncFunction("clear") Coroutine {
+    AsyncFunction("clear") Coroutine { ->
       val context = appContext.reactContext?.applicationContext ?: return@Coroutine
       context.getSharedPreferences(NearUsGlanceWidget.PREFERENCES, Context.MODE_PRIVATE)
         .edit()
@@ -142,12 +143,12 @@ class NearUsWidgetModule : Module() {
       refreshAll(context)
     }
 
-    AsyncFunction("playEmergencyAlarm") Coroutine {
-      val context = appContext.reactContext?.applicationContext ?: return@Coroutine
+    AsyncFunction("playEmergencyAlarm") {
+      val context = appContext.reactContext?.applicationContext ?: return@AsyncFunction
       startAlarm(context)
     }
 
-    AsyncFunction("stopEmergencyAlarm") Coroutine {
+    AsyncFunction("stopEmergencyAlarm") {
       synchronized(this) { stopAlarmLocked() }
     }
 
