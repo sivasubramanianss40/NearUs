@@ -26,7 +26,17 @@ import {
 } from '@/services/security';
 import { successHaptic, tapHaptic } from '@/services/haptics';
 import { findNextPriority, isValidPhoneNumber, isValidTime24h } from '@/utils/format';
-import { clearCachedAccount, resolveConnectedUser } from '@/services/sessionCache';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { clearCachedAccount, readCachedAccount, resolveConnectedUser } from '@/services/sessionCache';
+
+const SETTINGS_CACHE_KEY = (uid: string) => `nearus.cache.settings.${uid}`;
+
+type SettingsSnapshot = {
+  preferences: Preferences;
+  livePrefs: LiveCheckinPreferences;
+  contacts: Contact[];
+  devices: Device[];
+};
 import {
   FocusInput,
   ModernRefreshScroll,
@@ -87,6 +97,31 @@ export default function SettingsScreen() {
     setPreferences(next);
   };
 
+  // Instant Frame-1 hydration from local cache so Settings opens immediately with zero flash
+  useFocusEffect(useCallback(() => {
+    let active = true;
+    void (async () => {
+      const cached = await readCachedAccount();
+      if (!active || !cached) return;
+      setUserId(cached.userId);
+      setUserEmail(cached.email);
+      try {
+        const raw = await AsyncStorage.getItem(SETTINGS_CACHE_KEY(cached.userId));
+        if (raw && active) {
+          const snap = JSON.parse(raw) as Partial<SettingsSnapshot>;
+          if (snap.preferences) applyPreferences({ ...defaults, ...snap.preferences });
+          if (snap.livePrefs) setLivePrefs({ ...defaultLiveCheckinPreferences, ...snap.livePrefs });
+          if (Array.isArray(snap.contacts)) setContacts(snap.contacts);
+          if (Array.isArray(snap.devices)) setDevices(snap.devices);
+          if (active) setLoading(false);
+        }
+      } catch {
+        // Ignore cache read error.
+      }
+    })();
+    return () => { active = false; };
+  }, []));
+
   const refresh = useCallback(async () => {
     if (!supabase) { setLoading(false); setRefreshing(false); return; }
     try {
@@ -124,6 +159,13 @@ export default function SettingsScreen() {
       setDevices((deviceResult.data ?? []) as Device[]);
       setSecurityLog(logRows);
       setPairingHistory(historyRows);
+      const snapshot: SettingsSnapshot = {
+        preferences: loadedPrefs,
+        livePrefs: loadedLivePrefs,
+        contacts: (contactResult.data ?? []) as Contact[],
+        devices: (deviceResult.data ?? []) as Device[],
+      };
+      void AsyncStorage.setItem(SETTINGS_CACHE_KEY(user.id), JSON.stringify(snapshot)).catch(() => undefined);
     } catch (error) {
       Alert.alert('Could not load settings', error instanceof Error ? error.message : 'Please try again.');
     } finally {

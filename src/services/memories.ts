@@ -1,6 +1,7 @@
 import * as Crypto from 'expo-crypto';
 import { supabase } from '@/services/supabase';
 import { resolveImageMeta, uploadImageToBucket, type UploadImageAsset } from '@/utils/imageUpload';
+import { getCachedSignedUrl, invalidateSignedUrl, setCachedSignedUrl } from '@/utils/signedUrlCache';
 
 export type Memory = {
   id: string;
@@ -61,8 +62,11 @@ export async function updateMemory(memory: Memory, caption: string, date: string
 
 export async function getMemoryUrl(path: string) {
   if (!supabase) throw new Error('Supabase is not configured.');
+  const cached = await getCachedSignedUrl('memories', path);
+  if (cached) return cached;
   const { data, error } = await supabase.storage.from('memories').createSignedUrl(path, 60 * 60);
   if (error) throw error;
+  setCachedSignedUrl('memories', path, data.signedUrl);
   return data.signedUrl;
 }
 
@@ -76,6 +80,7 @@ export async function deleteMemory(memory: Memory) {
     .eq('uploaded_by', memory.uploaded_by);
   if (rowError) throw rowError;
   if (memory.media_path) {
+    invalidateSignedUrl('memories', memory.media_path);
     const { error: storageError } = await supabase.storage.from('memories').remove([memory.media_path]);
     if (storageError) {
       console.warn('Memory record removed, storage cleanup failed', storageError);

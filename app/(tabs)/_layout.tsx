@@ -193,6 +193,7 @@ export default function TabsLayout() {
         tabBar={(props) => <FloatingTabBar {...props} />}
         screenOptions={{
           headerShown: false,
+          freezeOnBlur: true,
           sceneStyle: { backgroundColor: colors.background },
           animation: 'fade',
           transitionSpec: { animation: 'timing', config: { duration: 150 } },

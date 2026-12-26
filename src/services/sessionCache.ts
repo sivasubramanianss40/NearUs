@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { User } from '@supabase/supabase-js';
 import { supabase } from '@/services/supabase';
+import { clearSignedUrlCache } from '@/utils/signedUrlCache';
 import type { HeartbeatEvent, Pairing } from '@/services/pairing';
 
 export type CachedAccountState = {
@@ -24,15 +25,25 @@ export type CachedAccountState = {
 const CACHE_PREFIX = 'nearus.cache.account.';
 const LAST_USER_KEY = 'nearus.cache.last-user';
 
+// Instant in-memory mirrors so switching tabs never stalls on AsyncStorage disk reads.
+const accountMem = new Map<string, CachedAccountState>();
+let lastUserIdMem: string | null = null;
+let cachedUser: { user: User; at: number } | null = null;
+const USER_TTL_MS = 30_000;
+
 export async function readCachedAccount(userId?: string): Promise<CachedAccountState | null> {
   try {
-    const targetId = userId ?? (await AsyncStorage.getItem(LAST_USER_KEY));
+    const targetId = userId ?? lastUserIdMem ?? (await AsyncStorage.getItem(LAST_USER_KEY));
     if (!targetId) return null;
+    lastUserIdMem = targetId;
+    const memHit = accountMem.get(targetId);
+    if (memHit) return memHit;
+
     const raw = await AsyncStorage.getItem(`${CACHE_PREFIX}${targetId}`);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<CachedAccountState>;
     if (!parsed.userId) return null;
-    return {
+    const hydrated: CachedAccountState = {
       userId: parsed.userId,
       email: parsed.email ?? null,
       displayName: parsed.displayName ?? '',
@@ -49,12 +60,16 @@ export async function readCachedAccount(userId?: string): Promise<CachedAccountS
       partnerLastSeen: parsed.partnerLastSeen ?? null,
       updatedAt: parsed.updatedAt ?? new Date().toISOString(),
     };
+    accountMem.set(targetId, hydrated);
+    return hydrated;
   } catch {
     return null;
   }
 }
 
 export async function writeCachedAccount(state: CachedAccountState): Promise<void> {
+  lastUserIdMem = state.userId;
+  accountMem.set(state.userId, state);
   try {
     await AsyncStorage.multiSet([
       [LAST_USER_KEY, state.userId],
@@ -66,11 +81,27 @@ export async function writeCachedAccount(state: CachedAccountState): Promise<voi
 }
 
 export async function clearCachedAccount(userId?: string): Promise<void> {
+  cachedUser = null;
   try {
-    const targetId = userId ?? (await AsyncStorage.getItem(LAST_USER_KEY));
+    const targetId = userId ?? lastUserIdMem ?? (await AsyncStorage.getItem(LAST_USER_KEY));
+    lastUserIdMem = null;
+    if (targetId) accountMem.delete(targetId);
+    else accountMem.clear();
     const keys = [LAST_USER_KEY];
-    if (targetId) keys.push(`${CACHE_PREFIX}${targetId}`);
-    await AsyncStorage.multiRemove(keys);
+    if (targetId) {
+      keys.push(
+        `${CACHE_PREFIX}${targetId}`,
+        `nearus.cache.orbit.${targetId}`,
+        `nearus.cache.memories.${targetId}`,
+        `nearus.cache.settings.${targetId}`,
+        `nearus.cache.recent-calls.${targetId}`,
+        `nearus.cache.notifications.${targetId}`,
+      );
+    }
+    await Promise.all([
+      AsyncStorage.multiRemove(keys),
+      clearSignedUrlCache(),
+    ]);
   } catch {
     // Best-effort cleanup.
   }
@@ -78,17 +109,24 @@ export async function clearCachedAccount(userId?: string): Promise<void> {
 
 export async function resolveConnectedUser(): Promise<User | null> {
   if (!supabase) return null;
+  if (cachedUser && Date.now() - cachedUser.at < USER_TTL_MS) {
+    return cachedUser.user;
+  }
   try {
     const { data: sessionData } = await supabase.auth.getSession();
-    if (sessionData.session?.user) return sessionData.session.user;
+    if (sessionData.session?.user) {
+      cachedUser = { user: sessionData.session.user, at: Date.now() };
+      return sessionData.session.user;
+    }
   } catch {
     // Fall through to getUser.
   }
   try {
     const { data } = await supabase.auth.getUser();
+    if (data.user) cachedUser = { user: data.user, at: Date.now() };
     return data.user ?? null;
   } catch {
-    return null;
+    return cachedUser?.user ?? null;
   }
 }
 

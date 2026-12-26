@@ -25,7 +25,7 @@ import { updateNearUsOrbitWidget } from '@/services/widget';
 import { tapHaptic } from '@/services/haptics';
 import { ModernRefreshScroll, OrbitSkeleton, ScalePressable, SkeletonBlock } from '@/components/ui/UiBundle';
 import { OrbitMapCard } from '@/components/ui/OrbitMapCard';
-import { resolveConnectedUser } from '@/services/sessionCache';
+import { readCachedAccount, resolveConnectedUser } from '@/services/sessionCache';
 import { colors, fontFamily, radius, spacing } from '@/theme/tokens';
 import { compassBearing, distanceKm, formatDaysTogether, formatRelativeTime, isLocationStale } from '@/utils/format';
 import { resolveExactPlaceName } from '@/utils/geocode';
@@ -33,6 +33,16 @@ import { Alert } from '@/services/alert';
 
 const CONNECT_ROUTE = '/(tabs)/connect' as unknown as Href;
 const HERO_PHOTO_KEY = (uid: string) => `nearus.home.partner-photo.${uid}`;
+const ORBIT_CACHE_KEY = (uid: string) => `nearus.cache.orbit.${uid}`;
+
+type OrbitSnapshot = {
+  partnerId: string | null;
+  partnerName: string;
+  pairedSince: string | null;
+  partnerPhoto: string | null;
+  preferences: SharingPreferences;
+  locations: LocationUpdate[];
+};
 
 export default function OrbitScreen() {
   const insets = useSafeAreaInsets();
@@ -55,6 +65,35 @@ export default function OrbitScreen() {
   const updatingRef = useRef(false);
   const focusedRef = useRef(false);
   const pendingBgEnableRef = useRef(false);
+
+  // Instant Frame-1 hydration from in-memory + local cache so Orbit never flashes a skeleton on revisit
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      const cached = await readCachedAccount();
+      if (!active || !cached) return;
+      setUserId(cached.userId);
+      setPartnerId(cached.partnerId);
+      if (cached.partnerName) setPartnerName(cached.partnerName);
+      if (cached.pairing?.created_at) setPairedSince(cached.pairing.created_at);
+      if (cached.partnerAvatarUrl) setPartnerPhoto(cached.partnerAvatarUrl);
+      try {
+        const raw = await AsyncStorage.getItem(ORBIT_CACHE_KEY(cached.userId));
+        if (raw && active) {
+          const snap = JSON.parse(raw) as Partial<OrbitSnapshot>;
+          if (snap.partnerName) setPartnerName(snap.partnerName);
+          if (snap.pairedSince) setPairedSince(snap.pairedSince);
+          if (snap.partnerPhoto) setPartnerPhoto(snap.partnerPhoto);
+          if (snap.preferences) setPreferences({ ...defaultSharingPreferences, ...snap.preferences });
+          if (Array.isArray(snap.locations)) setLocations(snap.locations);
+        }
+      } catch {
+        // Ignore cache read error.
+      }
+      if (active) setLoading(false);
+    })();
+    return () => { active = false; };
+  }, []);
 
   const refresh = useCallback(async () => {
     if (!supabase) { setLoading(false); setRefreshing(false); return; }
@@ -92,6 +131,15 @@ export default function OrbitScreen() {
       setPreferences(sharing);
       setLocations(points);
       setPartnerPhoto(remoteAvatar ?? savedHero);
+      const snapshot: OrbitSnapshot = {
+        partnerId: partner,
+        partnerName: pairing.partner.display_name,
+        pairedSince: pairing.pairing.created_at,
+        partnerPhoto: remoteAvatar ?? savedHero,
+        preferences: sharing,
+        locations: points,
+      };
+      void AsyncStorage.setItem(ORBIT_CACHE_KEY(user.id), JSON.stringify(snapshot)).catch(() => undefined);
       if ((!sharing.location_enabled || !sharing.background_location_enabled) && bgRunning) {
         await stopBackgroundLocationUpdates();
         setBgServiceActive(false);

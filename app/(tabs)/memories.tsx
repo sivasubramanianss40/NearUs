@@ -32,7 +32,18 @@ import {
   ModernRefreshScroll,
   ScalePressable,
 } from '@/components/ui/UiBundle';
-import { resolveConnectedUser } from '@/services/sessionCache';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { readCachedAccount, resolveConnectedUser } from '@/services/sessionCache';
+
+const MEMORIES_CACHE_KEY = (uid: string) => `nearus.cache.memories.${uid}`;
+
+type MemoriesSnapshot = {
+  coupleId: string | null;
+  pairedSince: string | null;
+  partnerName: string;
+  items: Memory[];
+  urls: Record<string, string>;
+};
 import { colors, fontFamily, radius } from '@/theme/tokens';
 import { Alert } from '@/services/alert';
 
@@ -61,6 +72,34 @@ export default function MemoriesScreen() {
   const [refreshing, setRefreshing] = useState(false);
 
   const firstPartner = partnerName.trim().split(' ')[0] || 'Partner';
+
+  // Instant Frame-1 cache hydration so Memories renders immediately without skeleton flash
+  useFocusEffect(useCallback(() => {
+    let active = true;
+    void (async () => {
+      const cached = await readCachedAccount();
+      if (!active || !cached) return;
+      setUserId(cached.userId);
+      setCoupleId(cached.pairing?.id ?? null);
+      if (cached.pairing?.created_at) setPairedSince(cached.pairing.created_at);
+      if (cached.partnerName) setPartnerName(cached.partnerName);
+      try {
+        const raw = await AsyncStorage.getItem(MEMORIES_CACHE_KEY(cached.userId));
+        if (raw && active) {
+          const snap = JSON.parse(raw) as Partial<MemoriesSnapshot>;
+          if (snap.coupleId !== undefined) setCoupleId(snap.coupleId);
+          if (snap.pairedSince !== undefined) setPairedSince(snap.pairedSince);
+          if (snap.partnerName) setPartnerName(snap.partnerName);
+          if (Array.isArray(snap.items)) setItems(snap.items);
+          if (snap.urls && typeof snap.urls === 'object') setUrls(snap.urls);
+          if (active) setLoading(false);
+        }
+      } catch {
+        // Ignore cache read error.
+      }
+    })();
+    return () => { active = false; };
+  }, []));
 
   const refresh = useCallback(async () => {
     if (!supabase) { setLoading(false); setRefreshing(false); return; }
@@ -92,6 +131,14 @@ export default function MemoriesScreen() {
         if (result.status === 'fulfilled') nextUrls[result.value[0]] = result.value[1];
       }
       setUrls(nextUrls);
+      const snapshot: MemoriesSnapshot = {
+        coupleId: id,
+        pairedSince: pairing.pairing.created_at,
+        partnerName: pairing.partner.display_name,
+        items: rows,
+        urls: nextUrls,
+      };
+      void AsyncStorage.setItem(MEMORIES_CACHE_KEY(user.id), JSON.stringify(snapshot)).catch(() => undefined);
     } catch (error) {
       Alert.alert('Could not load memories', error instanceof Error ? error.message : 'Please try again.');
     } finally {
