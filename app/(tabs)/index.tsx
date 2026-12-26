@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Animated,
   AppState,
   Easing,
@@ -1218,14 +1219,36 @@ export default function HomeScreen() {
               accessibilityLabel="Custom affection message"
               autoFocus
             />
-            <ModernButton
-              label="Send note"
-              icon="paper-plane-outline"
-              variant="primary"
-              loading={sendingNote}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Send note"
               disabled={sendingNote || !customNote.trim()}
               onPress={() => void sendQuick('custom', customNote)}
-            />
+              style={[
+                styles.sendNoteBtn,
+                (!customNote.trim() || sendingNote) && styles.sendNoteBtnDisabled,
+              ]}
+            >
+              {sendingNote ? (
+                <ActivityIndicator color="#061412" size="small" />
+              ) : (
+                <>
+                  <Ionicons
+                    name="paper-plane-outline"
+                    size={16}
+                    color={customNote.trim() ? '#061412' : '#A9CCC5'}
+                  />
+                  <Text
+                    style={[
+                      styles.sendNoteBtnText,
+                      !customNote.trim() && styles.sendNoteBtnTextDisabled,
+                    ]}
+                  >
+                    Send note
+                  </Text>
+                </>
+              )}
+            </Pressable>
             <ModernButton label="Cancel" variant="ghost" onPress={() => setMomentOpen(false)} />
           </View>
         </KeyboardAvoidingView>
@@ -1580,6 +1603,30 @@ const styles = StyleSheet.create({
   },
   modalTitle: { fontFamily: fontFamily.bold, color: colors.text, fontSize: 20, fontWeight: '700' },
   modalSub: { fontFamily: fontFamily.regular, color: colors.textMuted, fontSize: 14 },
+  sendNoteBtn: {
+    height: 48,
+    borderRadius: 14,
+    backgroundColor: colors.accent,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    overflow: 'hidden',
+  },
+  sendNoteBtnDisabled: {
+    backgroundColor: 'rgba(45, 212, 191, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(45, 212, 191, 0.28)',
+  },
+  sendNoteBtnText: {
+    fontFamily: fontFamily.medium,
+    color: '#061412',
+    fontSize: 15,
+    fontWeight: '600',
+  },
+  sendNoteBtnTextDisabled: {
+    color: '#B6D6CF',
+  },
 
   toastWrap: {
     position: 'absolute',

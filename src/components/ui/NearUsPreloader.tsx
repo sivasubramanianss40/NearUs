@@ -1,7 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { Animated, Easing, StyleSheet, Text, View } from 'react-native';
-import Svg, { Circle } from 'react-native-svg';
-import { NearUsLogo } from '@/components/ui/NearUsLogo';
+import { NavIcon } from '@/components/ui/NavIcon';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { colors, fontFamily } from '@/theme/tokens';
 
@@ -12,21 +11,26 @@ type NearUsPreloaderProps = {
 };
 
 /**
- * Minimal, restrained obsidian preloader aligned with NearUs's visual language.
- * Stays mounted over the root navigator while the initial route hydrates so Home
- * renders cleanly underneath before fading out with zero flicker.
+ * Emotional, calm, 60fps obsidian preloader:
+ * Two luminous points (you and your partner) drift gently toward each other
+ * across a quiet horizon. When they meet, a soft teal heart blooms with a
+ * faint ripple before crossfading effortlessly into Home.
  */
 export function NearUsPreloader({
   ready = false,
-  minDurationMs = 700,
+  minDurationMs = 1050,
   onHidden,
 }: NearUsPreloaderProps) {
   const reduced = useReducedMotion();
 
   const overlayOpacity = useRef(new Animated.Value(1)).current;
-  const markOpacity = useRef(new Animated.Value(reduced ? 1 : 0)).current;
-  const markScale = useRef(new Animated.Value(reduced ? 1 : 0.94)).current;
-  const spin = useRef(new Animated.Value(0)).current;
+  const wordOpacity = useRef(new Animated.Value(reduced ? 1 : 0)).current;
+  const dotsProgress = useRef(new Animated.Value(reduced ? 1 : 0)).current;
+  const heartScale = useRef(new Animated.Value(reduced ? 1 : 0.65)).current;
+  const heartOpacity = useRef(new Animated.Value(reduced ? 1 : 0)).current;
+  const rippleScale = useRef(new Animated.Value(0.6)).current;
+  const rippleOpacity = useRef(new Animated.Value(0)).current;
+
   const minDoneRef = useRef(reduced);
   const fadingRef = useRef(false);
   const readyRef = useRef(ready);
@@ -37,7 +41,7 @@ export function NearUsPreloader({
     fadingRef.current = true;
     Animated.timing(overlayOpacity, {
       toValue: 0,
-      duration: reduced ? 120 : 260,
+      duration: reduced ? 120 : 320,
       easing: Easing.out(Easing.cubic),
       useNativeDriver: true,
     }).start(({ finished }) => {
@@ -52,50 +56,120 @@ export function NearUsPreloader({
       return;
     }
 
-    Animated.parallel([
-      Animated.timing(markOpacity, {
-        toValue: 1,
-        duration: 280,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.spring(markScale, {
-        toValue: 1,
-        damping: 20,
-        stiffness: 220,
-        mass: 0.8,
-        useNativeDriver: true,
-      }),
-    ]).start();
+    const intro = Animated.sequence([
+      Animated.parallel([
+        Animated.timing(dotsProgress, {
+          toValue: 1,
+          duration: 620,
+          easing: Easing.inOut(Easing.cubic),
+          useNativeDriver: true,
+        }),
+        Animated.timing(wordOpacity, {
+          toValue: 1,
+          duration: 480,
+          delay: 140,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+      ]),
+      Animated.parallel([
+        Animated.timing(heartOpacity, {
+          toValue: 1,
+          duration: 240,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+        Animated.spring(heartScale, {
+          toValue: 1,
+          damping: 14,
+          stiffness: 200,
+          mass: 0.75,
+          useNativeDriver: true,
+        }),
+        Animated.sequence([
+          Animated.timing(rippleOpacity, {
+            toValue: 0.42,
+            duration: 90,
+            useNativeDriver: true,
+          }),
+          Animated.parallel([
+            Animated.timing(rippleScale, {
+              toValue: 1.95,
+              duration: 560,
+              easing: Easing.out(Easing.cubic),
+              useNativeDriver: true,
+            }),
+            Animated.timing(rippleOpacity, {
+              toValue: 0,
+              duration: 560,
+              easing: Easing.out(Easing.cubic),
+              useNativeDriver: true,
+            }),
+          ]),
+        ]),
+      ]),
+    ]);
 
-    const loop = Animated.loop(
-      Animated.timing(spin, {
-        toValue: 1,
-        duration: 1800,
-        easing: Easing.linear,
-        useNativeDriver: true,
-      }),
-    );
-    loop.start();
+    intro.start();
 
-    const timer = setTimeout(() => {
+    // Gentle living heartbeat glow while waiting if boot takes longer.
+    const breatheTimer = setTimeout(() => {
+      if (fadingRef.current) return;
+      Animated.loop(
+        Animated.sequence([
+          Animated.timing(heartScale, {
+            toValue: 1.07,
+            duration: 750,
+            easing: Easing.inOut(Easing.ease),
+            useNativeDriver: true,
+          }),
+          Animated.timing(heartScale, {
+            toValue: 1,
+            duration: 750,
+            easing: Easing.inOut(Easing.ease),
+            useNativeDriver: true,
+          }),
+        ]),
+      ).start();
+    }, 1000);
+
+    const minTimer = setTimeout(() => {
       minDoneRef.current = true;
       tryExit();
     }, minDurationMs);
 
     return () => {
-      clearTimeout(timer);
-      loop.stop();
+      clearTimeout(breatheTimer);
+      clearTimeout(minTimer);
+      intro.stop();
     };
-  }, [reduced, minDurationMs, markOpacity, markScale, spin, tryExit]);
+  }, [
+    reduced,
+    minDurationMs,
+    dotsProgress,
+    wordOpacity,
+    heartOpacity,
+    heartScale,
+    rippleScale,
+    rippleOpacity,
+    tryExit,
+  ]);
 
   useEffect(() => {
     if (ready) tryExit();
   }, [ready, tryExit]);
 
-  const rotation = spin.interpolate({
+  const leftDotX = dotsProgress.interpolate({
     inputRange: [0, 1],
-    outputRange: ['0deg', '360deg'],
+    outputRange: [-38, 0],
+  });
+  const rightDotX = dotsProgress.interpolate({
+    inputRange: [0, 1],
+    outputRange: [38, 0],
+  });
+  const dotsOpacity = dotsProgress.interpolate({
+    inputRange: [0, 0.82, 1],
+    outputRange: [1, 1, 0],
   });
 
   return (
@@ -103,55 +177,54 @@ export function NearUsPreloader({
       style={[styles.overlay, { opacity: overlayOpacity }]}
       pointerEvents={ready ? 'none' : 'auto'}
     >
-      <Animated.View
-        style={[
-          styles.center,
-          { opacity: markOpacity, transform: [{ scale: markScale }] },
-        ]}
-      >
-        <View style={styles.ringStage}>
-          {/* Static whisper-thin hairline orbital track */}
-          <Svg width={104} height={104} viewBox="0 0 104 104" style={StyleSheet.absoluteFill}>
-            <Circle
-              cx={52}
-              cy={52}
-              r={49}
-              stroke="rgba(255, 255, 255, 0.08)"
-              strokeWidth={1}
-              fill="none"
-            />
-          </Svg>
+      <View style={styles.center}>
+        <View style={styles.stage}>
+          {/* Quiet horizon hairline */}
+          <View style={styles.horizonLine} />
 
-          {/* Subtle rotating teal arc + orbital dot */}
-          {!reduced ? (
-            <Animated.View
-              style={[
-                StyleSheet.absoluteFill,
-                { transform: [{ rotate: rotation }] },
-              ]}
-            >
-              <Svg width={104} height={104} viewBox="0 0 104 104">
-                <Circle
-                  cx={52}
-                  cy={52}
-                  r={49}
-                  stroke={colors.accent}
-                  strokeOpacity={0.78}
-                  strokeWidth={1.6}
-                  strokeLinecap="round"
-                  strokeDasharray="48 260"
-                  fill="none"
-                />
-                <Circle cx={101} cy={52} r={2.2} fill={colors.accent} />
-              </Svg>
-            </Animated.View>
-          ) : null}
+          {/* Soft bloom ripple when both dots meet */}
+          <Animated.View
+            style={[
+              styles.rippleRing,
+              {
+                opacity: rippleOpacity,
+                transform: [{ scale: rippleScale }],
+              },
+            ]}
+          />
 
-          <NearUsLogo size={54} />
+          {/* Two drifting souls meeting in the center */}
+          <Animated.View
+            style={[
+              styles.soulDot,
+              styles.soulLeft,
+              { opacity: dotsOpacity, transform: [{ translateX: leftDotX }] },
+            ]}
+          />
+          <Animated.View
+            style={[
+              styles.soulDot,
+              styles.soulRight,
+              { opacity: dotsOpacity, transform: [{ translateX: rightDotX }] },
+            ]}
+          />
+
+          {/* Blooming solid NearUs teal heart */}
+          <Animated.View
+            style={[
+              styles.heartWrap,
+              { opacity: heartOpacity, transform: [{ scale: heartScale }] },
+            ]}
+          >
+            <NavIcon name="heart" size={40} color={colors.accent} active />
+          </Animated.View>
         </View>
 
-        <Text style={styles.wordmark}>NearUs</Text>
-      </Animated.View>
+        <Animated.View style={[styles.copyWrap, { opacity: wordOpacity }]}>
+          <Text style={styles.wordmark}>NearUs</Text>
+          <Text style={styles.caption}>Closer, every day</Text>
+        </Animated.View>
+      </View>
     </Animated.View>
   );
 }
@@ -166,20 +239,59 @@ const styles = StyleSheet.create({
   },
   center: {
     alignItems: 'center',
-    gap: 16,
+    gap: 18,
   },
-  ringStage: {
-    width: 104,
-    height: 104,
+  stage: {
+    width: 120,
+    height: 76,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  horizonLine: {
+    position: 'absolute',
+    width: 84,
+    height: 1,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+  },
+  rippleRing: {
+    position: 'absolute',
+    width: 50,
+    height: 50,
+    borderRadius: 25,
+    borderWidth: 1.5,
+    borderColor: colors.accent,
+  },
+  soulDot: {
+    position: 'absolute',
+    width: 11,
+    height: 11,
+    borderRadius: 6,
+  },
+  soulLeft: {
+    backgroundColor: '#EBF4F1',
+  },
+  soulRight: {
+    backgroundColor: colors.accent,
+  },
+  heartWrap: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  copyWrap: {
+    alignItems: 'center',
+    gap: 4,
+  },
   wordmark: {
-    fontFamily: fontFamily.medium,
+    fontFamily: fontFamily.bold,
     color: colors.text,
-    fontSize: 18,
-    fontWeight: '600',
-    letterSpacing: -0.3,
-    opacity: 0.92,
+    fontSize: 20,
+    fontWeight: '700',
+    letterSpacing: -0.4,
+  },
+  caption: {
+    fontFamily: fontFamily.regular,
+    color: colors.textMuted,
+    fontSize: 12.5,
+    letterSpacing: 0.2,
   },
 });

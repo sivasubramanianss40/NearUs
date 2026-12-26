@@ -66,6 +66,10 @@ export default function MemoriesScreen() {
   const [photo, setPhoto] = useState<ImagePicker.ImagePickerAsset | null>(null);
   const [editing, setEditing] = useState<Memory | null>(null);
   const [composerOpen, setComposerOpen] = useState(false);
+  const [dateModalOpen, setDateModalOpen] = useState(false);
+  const [eventTitle, setEventTitle] = useState('');
+  const [eventDate, setEventDate] = useState('');
+  const [eventBusy, setEventBusy] = useState(false);
   const [viewerItem, setViewerItem] = useState<Memory | null>(null);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -258,17 +262,61 @@ export default function MemoriesScreen() {
     ]);
   }
 
-  const upcomingDates: { key: string; label: string; days: number }[] = [];
+  const upcomingDates: { key: string; label: string; days: number; dateStr: string; memory?: Memory }[] = [];
   if (pairedSince) {
     const d = daysUntilNextAnniversary(pairedSince);
-    if (d !== null) upcomingDates.push({ key: 'pairing', label: 'Anniversary', days: d });
+    if (d !== null) upcomingDates.push({ key: 'pairing', label: 'Anniversary', days: d, dateStr: pairedSince });
   }
   for (const item of items) {
     if (!item.memory_date) continue;
     const d = daysUntilNextAnniversary(item.memory_date);
-    if (d !== null) upcomingDates.push({ key: item.id, label: item.caption || item.memory_date, days: d });
+    if (d !== null) {
+      upcomingDates.push({
+        key: item.id,
+        label: item.caption || item.memory_date,
+        days: d,
+        dateStr: item.memory_date,
+        memory: item,
+      });
+    }
   }
   upcomingDates.sort((a, b) => a.days - b.days);
+
+  const toIsoDate = (offsetDays: number) => {
+    const dt = new Date();
+    dt.setDate(dt.getDate() + offsetDays);
+    const y = dt.getFullYear();
+    const m = String(dt.getMonth() + 1).padStart(2, '0');
+    const day = String(dt.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  };
+
+  async function submitUpcomingEvent() {
+    if (!userId || !coupleId || eventBusy) return;
+    const cleanTitle = eventTitle.trim();
+    const cleanDate = eventDate.trim();
+    if (!cleanTitle) {
+      Alert.alert('Add an event name', 'Write a short title like “Birthday” or “Next trip”.');
+      return;
+    }
+    if (!isValidCalendarDate(cleanDate)) {
+      Alert.alert('Invalid date', 'Use YYYY-MM-DD format (for example, 2027-02-14).');
+      return;
+    }
+    setEventBusy(true);
+    try {
+      await saveMemory(userId, coupleId, cleanTitle, cleanDate);
+      successHaptic();
+      setEventTitle('');
+      setEventDate('');
+      setDateModalOpen(false);
+      await refresh();
+    } catch (error) {
+      Alert.alert('Could not save date', error instanceof Error ? error.message : 'Please try again.');
+    } finally {
+      setEventBusy(false);
+    }
+  }
 
   const photoCount = items.filter((i) => i.media_path).length;
 
@@ -331,28 +379,76 @@ export default function MemoriesScreen() {
           </View>
         ) : (
           <View style={styles.stack}>
-            {/* Upcoming dates horizontal strip */}
-            {upcomingDates.length ? (
-              <View style={styles.sectionBlock}>
+            {/* Upcoming dates & events horizontal strip (add + delete) */}
+            <View style={styles.sectionBlock}>
+              <View style={styles.sectionHeaderRow}>
                 <Text style={styles.sectionLabel}>UPCOMING DATES</Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Add upcoming date or event"
+                  onPress={() => {
+                    tapHaptic();
+                    setEventTitle('');
+                    setEventDate(toIsoDate(7));
+                    setDateModalOpen(true);
+                  }}
+                  style={styles.addDatePill}
+                >
+                  <Ionicons name="add" size={14} color={colors.accent} />
+                  <Text style={styles.addDateText}>Add date</Text>
+                </Pressable>
+              </View>
+
+              {upcomingDates.length ? (
                 <ScrollView
                   horizontal
                   showsHorizontalScrollIndicator={false}
                   contentContainerStyle={styles.countdownStrip}
                 >
-                  {upcomingDates.slice(0, 8).map((entry) => (
-                    <View key={entry.key} style={styles.countdownCard}>
-                      <Text style={styles.countdownDays}>
-                        {entry.days === 0 ? 'Today' : `${entry.days}d`}
-                      </Text>
-                      <Text style={styles.countdownLabel} numberOfLines={1}>
-                        {entry.label}
-                      </Text>
-                    </View>
-                  ))}
+                  {upcomingDates.slice(0, 12).map((entry) => {
+                    const canDelete = Boolean(entry.memory && entry.memory.uploaded_by === userId);
+                    const friendly = (() => {
+                      const d = new Date(entry.dateStr);
+                      if (Number.isNaN(d.getTime())) return entry.dateStr;
+                      return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+                    })();
+                    return (
+                      <View key={entry.key} style={styles.countdownCard}>
+                        <View style={styles.countdownTopRow}>
+                          <Text style={styles.countdownDays}>
+                            {entry.days === 0 ? 'Today' : `${entry.days}d`}
+                          </Text>
+                          {canDelete && entry.memory ? (
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel={`Delete ${entry.label}`}
+                              hitSlop={8}
+                              onPress={() => {
+                                tapHaptic();
+                                confirmDelete(entry.memory!);
+                              }}
+                              style={styles.countdownDelBtn}
+                            >
+                              <Ionicons name="trash-outline" size={13} color={colors.textSubtle} />
+                            </Pressable>
+                          ) : null}
+                        </View>
+                        <Text style={styles.countdownLabel} numberOfLines={1}>
+                          {entry.label}
+                        </Text>
+                        <Text style={styles.countdownDateSub} numberOfLines={1}>
+                          {friendly}
+                        </Text>
+                      </View>
+                    );
+                  })}
                 </ScrollView>
-              </View>
-            ) : null}
+              ) : (
+                <Text style={styles.emptyDatesHint}>
+                  Save birthdays, trips, and special days for both of you.
+                </Text>
+              )}
+            </View>
 
             {/* Timeline Feed */}
             {items.length ? (
@@ -540,6 +636,93 @@ export default function MemoriesScreen() {
         </KeyboardAvoidingView>
       </Modal>
 
+      {/* Add Upcoming Date / Event Modal */}
+      <Modal
+        visible={dateModalOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setDateModalOpen(false)}
+      >
+        <KeyboardAvoidingView style={styles.modalBackdrop} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setDateModalOpen(false)} />
+          <View style={styles.modalCard}>
+            <View style={styles.modalHead}>
+              <Text style={styles.modalTitle}>Add upcoming date</Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Close add date"
+                onPress={() => setDateModalOpen(false)}
+                style={styles.modalClose}
+              >
+                <Ionicons name="close" size={18} color={colors.textMuted} />
+              </Pressable>
+            </View>
+
+            <FocusInput
+              value={eventTitle}
+              onChangeText={setEventTitle}
+              maxLength={80}
+              placeholder="Event name (e.g. Birthday, Next trip)"
+              accessibilityLabel="Upcoming event name"
+              autoFocus
+            />
+            <FocusInput
+              value={eventDate}
+              onChangeText={setEventDate}
+              icon="calendar-outline"
+              placeholder="YYYY-MM-DD"
+              accessibilityLabel="Upcoming event date"
+              autoCapitalize="none"
+              maxLength={10}
+            />
+
+            <View style={styles.quickDateRow}>
+              {[
+                { label: 'Today', offset: 0 },
+                { label: '+1 week', offset: 7 },
+                { label: '+1 month', offset: 30 },
+                { label: '+1 year', offset: 365 },
+              ].map((chip) => (
+                <Pressable
+                  key={chip.label}
+                  accessibilityRole="button"
+                  onPress={() => {
+                    tapHaptic();
+                    setEventDate(toIsoDate(chip.offset));
+                  }}
+                  style={styles.quickDateChip}
+                >
+                  <Text style={styles.quickDateChipText}>{chip.label}</Text>
+                </Pressable>
+              ))}
+            </View>
+
+            <View style={styles.modalActions}>
+              <ScalePressable
+                accessibilityRole="button"
+                disabled={eventBusy}
+                onPress={() => setDateModalOpen(false)}
+                containerStyle={styles.flex}
+                style={styles.neutralBtn}
+              >
+                <Text style={styles.neutralBtnText}>Cancel</Text>
+              </ScalePressable>
+              <ScalePressable
+                accessibilityRole="button"
+                disabled={eventBusy || !eventTitle.trim() || !eventDate.trim()}
+                onPress={() => void submitUpcomingEvent()}
+                containerStyle={styles.flex}
+                style={styles.primaryBtn}
+              >
+                <Text style={styles.primaryBtnText}>
+                  {eventBusy ? 'Saving…' : 'Save date'}
+                </Text>
+              </ScalePressable>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
       {/* Full-screen Photo Viewer Modal */}
       <Modal
         visible={!!viewerItem}
@@ -640,16 +823,59 @@ const styles = StyleSheet.create({
     letterSpacing: 1.2,
   },
   countdownStrip: { gap: 10, paddingRight: 8 },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  addDatePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: 'rgba(45, 212, 191, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(45, 212, 191, 0.28)',
+    overflow: 'hidden',
+  },
+  addDateText: {
+    fontFamily: fontFamily.medium,
+    color: colors.accent,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  emptyDatesHint: {
+    fontFamily: fontFamily.regular,
+    color: colors.textSubtle,
+    fontSize: 12.5,
+  },
   countdownCard: {
-    minWidth: 112,
-    maxWidth: 156,
+    minWidth: 124,
+    maxWidth: 168,
     backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.border,
     borderRadius: 18,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
+    paddingHorizontal: 13,
+    paddingVertical: 11,
     gap: 2,
+  },
+  countdownTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  countdownDelBtn: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(255, 255, 255, 0.05)',
   },
   countdownDays: {
     fontFamily: fontFamily.bold,
@@ -660,9 +886,34 @@ const styles = StyleSheet.create({
   },
   countdownLabel: {
     fontFamily: fontFamily.medium,
-    color: colors.textMuted,
+    color: colors.text,
     fontSize: 12.5,
     fontWeight: '500',
+  },
+  countdownDateSub: {
+    fontFamily: fontFamily.regular,
+    color: colors.textSubtle,
+    fontSize: 11,
+    marginTop: 1,
+  },
+  quickDateRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  quickDateChip: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: 'rgba(255, 255, 255, 0.06)',
+    borderWidth: 1,
+    borderColor: colors.border,
+    overflow: 'hidden',
+  },
+  quickDateChipText: {
+    fontFamily: fontFamily.medium,
+    color: colors.textMuted,
+    fontSize: 12,
   },
 
   feed: { gap: 14 },

@@ -59,14 +59,7 @@ export function ModernButton({
   style?: StyleProp<ViewStyle>;
 }) {
   const isLightFill = variant === 'primary' || variant === 'lime';
-  const isDisabledLight = isLightFill && disabled && !loading;
-  const textColor = isDisabledLight
-    ? '#B8CAC5'
-    : isLightFill
-      ? '#061412'
-      : variant === 'danger'
-        ? colors.dangerText
-        : colors.text;
+  const textColor = isLightFill ? colors.background : variant === 'danger' ? colors.dangerText : colors.text;
 
   return (
     <ScalePressable
@@ -81,7 +74,6 @@ export function ModernButton({
         variant === 'secondary' && styles.btnSecondary,
         variant === 'danger' && styles.btnDanger,
         variant === 'ghost' && styles.btnGhost,
-        isDisabledLight && styles.btnDisabledLight,
       ]}
     >
       {loading ? (
@@ -246,16 +238,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'hidden',
   },
   btnInner: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.sm },
   btnPrimary: { backgroundColor: colors.accent },
   btnLime: { backgroundColor: colors.lime },
-  btnDisabledLight: {
-    backgroundColor: 'rgba(45, 212, 191, 0.14)',
-    borderWidth: 1,
-    borderColor: 'rgba(45, 212, 191, 0.28)',
-    opacity: 1,
-  },
   btnSecondary: { backgroundColor: colors.surfaceRaised, borderWidth: 1, borderColor: colors.borderStrong },
   btnDanger: { backgroundColor: colors.dangerSoft, borderWidth: 1, borderColor: colors.dangerBorder },
   btnGhost: { backgroundColor: 'transparent', minHeight: touchTarget },
