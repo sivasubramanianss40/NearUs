@@ -55,6 +55,11 @@ import {
   computeHeroImageStyle,
   type HeroPhotoAdjust,
 } from '@/components/HeroPhotoAdjustModal';
+import {
+  getGreetingVeil,
+  getLivingWhisper,
+  isPartnerRecentlyActive,
+} from '@/utils/greeting';
 
 const CONNECT_ROUTE = '/(tabs)/connect' as unknown as Href;
 const MEETUP_ROUTE = '/meetup' as unknown as Href;
@@ -761,6 +766,72 @@ export default function HomeScreen() {
   // Top-anchored cover geometry: fills edge-to-edge starting from the TOP of the original photo.
   const topAnchoredStyle = computeHeroImageStyle(photoNat, heroBox, heroAdjust);
 
+  const greetingVeil = getGreetingVeil(new Date().getHours());
+  const livingWhisper = getLivingWhisper({
+    partnerName,
+    partnerId,
+    latestHeartbeat: heartbeats[0] ?? null,
+    distKm,
+    currentlyTogether: meetupState.currentlyTogether,
+    lastMetDays,
+    pairedSince,
+  });
+  const partnerActive = isPartnerRecentlyActive(
+    partnerId,
+    heartbeats[0] ?? null,
+    partnerLastSeen,
+  );
+
+  // #6: Minimal greeting fade + lift on mount & calm teal pulse only when partner is recently active.
+  const heroFade = useRef(new Animated.Value(0)).current;
+  const heroLift = useRef(new Animated.Value(6)).current;
+  const dotPulse = useRef(new Animated.Value(1)).current;
+
+  useEffect(() => {
+    Animated.parallel([
+      Animated.timing(heroFade, {
+        toValue: 1,
+        duration: 340,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+      Animated.timing(heroLift, {
+        toValue: 0,
+        duration: 340,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, [heroFade, heroLift]);
+
+  useEffect(() => {
+    if (!partnerActive) {
+      dotPulse.stopAnimation();
+      dotPulse.setValue(1);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(dotPulse, {
+          toValue: 1.55,
+          duration: 1400,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+        Animated.timing(dotPulse, {
+          toValue: 1,
+          duration: 1400,
+          easing: Easing.inOut(Easing.ease),
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    loop.start();
+    return () => {
+      loop.stop();
+    };
+  }, [partnerActive, dotPulse]);
+
   useEffect(() => {
     setPhotoNat(null);
   }, [partnerPhoto]);
@@ -810,20 +881,20 @@ export default function HomeScreen() {
               <Svg style={StyleSheet.absoluteFill} width="100%" height="100%" pointerEvents="none">
                 <Defs>
                   <LinearGradient id="heroLeftFade" x1="0%" y1="50%" x2="72%" y2="50%">
-                    <Stop offset="0%" stopColor="#09100F" stopOpacity="0.92" />
-                    <Stop offset="40%" stopColor="#09100F" stopOpacity="0.62" />
-                    <Stop offset="76%" stopColor="#09100F" stopOpacity="0.14" />
-                    <Stop offset="100%" stopColor="#09100F" stopOpacity="0" />
+                    <Stop offset="0%" stopColor={greetingVeil.leftColor} stopOpacity="0.92" />
+                    <Stop offset="40%" stopColor={greetingVeil.leftColor} stopOpacity="0.62" />
+                    <Stop offset="76%" stopColor={greetingVeil.leftColor} stopOpacity="0.14" />
+                    <Stop offset="100%" stopColor={greetingVeil.leftColor} stopOpacity="0" />
                   </LinearGradient>
                   <LinearGradient id="heroTopFade" x1="50%" y1="0%" x2="50%" y2="30%">
-                    <Stop offset="0%" stopColor="#09100F" stopOpacity="0.58" />
-                    <Stop offset="65%" stopColor="#09100F" stopOpacity="0.20" />
-                    <Stop offset="100%" stopColor="#09100F" stopOpacity="0" />
+                    <Stop offset="0%" stopColor={greetingVeil.topColor} stopOpacity="0.58" />
+                    <Stop offset="65%" stopColor={greetingVeil.topColor} stopOpacity="0.20" />
+                    <Stop offset="100%" stopColor={greetingVeil.topColor} stopOpacity="0" />
                   </LinearGradient>
                   <LinearGradient id="heroBottomFade" x1="50%" y1="56%" x2="50%" y2="100%">
-                    <Stop offset="0%" stopColor="#09100F" stopOpacity="0" />
-                    <Stop offset="68%" stopColor="#09100F" stopOpacity="0.72" />
-                    <Stop offset="100%" stopColor="#09100F" stopOpacity="1" />
+                    <Stop offset="0%" stopColor={greetingVeil.bottomStart} stopOpacity="0" />
+                    <Stop offset="68%" stopColor={greetingVeil.bottomStart} stopOpacity="0.72" />
+                    <Stop offset="100%" stopColor={greetingVeil.bottomEnd} stopOpacity="1" />
                   </LinearGradient>
                 </Defs>
                 <Rect x="0" y="0" width="100%" height="100%" fill="url(#heroLeftFade)" />
@@ -871,6 +942,18 @@ export default function HomeScreen() {
                     <Ionicons name="person-outline" size={18} color={colors.textMuted} />
                   </View>
                 )}
+                {partnerActive ? (
+                  <Animated.View
+                    pointerEvents="none"
+                    style={[
+                      styles.onlineDotPulse,
+                      {
+                        opacity: dotPulse.interpolate({ inputRange: [1, 1.55], outputRange: [0.45, 0] }),
+                        transform: [{ scale: dotPulse }],
+                      },
+                    ]}
+                  />
+                ) : null}
                 <View style={[styles.onlineDot, !partnerName && styles.offlineDot]} />
               </View>
               <View style={styles.flex}>
@@ -905,11 +988,17 @@ export default function HomeScreen() {
 
           {/* Compact, cleanly aligned greeting with sleek dotted name style */}
           <View style={styles.heroBottomRow} pointerEvents="box-none">
-            <View style={styles.heroCopy} pointerEvents="none">
+            <Animated.View
+              style={[
+                styles.heroCopy,
+                { opacity: heroFade, transform: [{ translateY: heroLift }] },
+              ]}
+              pointerEvents="none"
+            >
               <Text style={styles.heroGreet}>{getTimeGreeting()},</Text>
               <DotMatrixText text={firstName} color={colors.text} dotSize={3.1} maxWidth={Math.min(width * 0.50, 180)} />
-              <Text style={styles.heroTagline}>Even miles apart,{'\n'}you’re close.</Text>
-            </View>
+              <Text style={styles.heroTagline}>{livingWhisper}</Text>
+            </Animated.View>
 
             {partnerPhoto ? (
               <Pressable
@@ -1217,6 +1306,15 @@ const styles = StyleSheet.create({
     borderColor: colors.borderStrong,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  onlineDotPulse: {
+    position: 'absolute',
+    bottom: 0,
+    right: 0,
+    width: 11,
+    height: 11,
+    borderRadius: 6,
+    backgroundColor: colors.accent,
   },
   onlineDot: {
     position: 'absolute',
