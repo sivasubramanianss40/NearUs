@@ -9,6 +9,7 @@ type NativeWidget = {
   updateEmergency?: (statusText: string) => Promise<void>;
   setShowDetails(showDetails: boolean): Promise<void>;
   clear?: () => Promise<void>;
+  syncAuth?: (supabaseUrl: string, anonKey: string, accessToken: string, partnerName: string) => Promise<void>;
 };
 
 const detailsKey = 'nearus.widget.show-details';
@@ -47,6 +48,18 @@ export async function updateNearUsEmergencyWidget(statusText: string) {
   const widget = getNativeWidget();
   if (!widget || typeof widget.updateEmergency !== 'function') return;
   await widget.updateEmergency(statusText);
+}
+
+export async function syncWidgetAuth(accessToken: string | null, partnerName?: string | null) {
+  const widget = getNativeWidget();
+  if (!widget || typeof widget.syncAuth !== 'function') return;
+  const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL ?? '';
+  const anonKey = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? '';
+  if (!accessToken || !supabaseUrl || !anonKey) {
+    await widget.syncAuth('', '', '', '').catch(() => undefined);
+    return;
+  }
+  await widget.syncAuth(supabaseUrl, anonKey, accessToken, partnerName ?? '').catch(() => undefined);
 }
 
 export async function clearNearUsWidget() {

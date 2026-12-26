@@ -12,6 +12,9 @@ import {
   syncQuickBarNotification,
 } from '@/services/quickBar';
 import { sendHeartbeat } from '@/services/pairing';
+import { supabase } from '@/services/supabase';
+import { readCachedAccount } from '@/services/sessionCache';
+import { syncWidgetAuth } from '@/services/widget';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import * as Updates from 'expo-updates';
@@ -183,6 +186,32 @@ export default function RootLayout() {
       subscription.remove();
       unsubNativeBar();
       appSub.remove();
+    };
+  }, []);
+
+  // Keep native Android widgets + quick bar synced with the latest auth token
+  // so buttons execute silently in the background without opening the app.
+  useEffect(() => {
+    if (!supabase) return;
+    let active = true;
+    const pushAuth = async (accessToken: string | null) => {
+      if (!active) return;
+      if (!accessToken) {
+        await syncWidgetAuth(null);
+        return;
+      }
+      const cached = await readCachedAccount().catch(() => null);
+      if (active) await syncWidgetAuth(accessToken, cached?.partnerName ?? null);
+    };
+    void supabase.auth.getSession()
+      .then(({ data }) => pushAuth(data.session?.access_token ?? null))
+      .catch(() => undefined);
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+      void pushAuth(session?.access_token ?? null);
+    });
+    return () => {
+      active = false;
+      sub.subscription.unsubscribe();
     };
   }, []);
 

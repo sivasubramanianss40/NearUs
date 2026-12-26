@@ -16,11 +16,15 @@ import androidx.glance.GlanceModifier
 import androidx.glance.Image
 import androidx.glance.ImageProvider
 import androidx.glance.LocalSize
+import androidx.glance.action.ActionParameters
+import androidx.glance.action.actionParametersOf
 import androidx.glance.layout.ContentScale
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.SizeMode
+import androidx.glance.appwidget.action.ActionCallback
+import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.appwidget.provideContent
 import androidx.glance.background
@@ -189,6 +193,29 @@ class NearUsQuickWidgetReceiver : GlanceAppWidgetReceiver() {
   override val glanceAppWidget = NearUsQuickWidget()
 }
 
+private val HeartbeatTypeKey = ActionParameters.Key<String>("event_type")
+
+class SendHeartbeatAction : ActionCallback {
+  override suspend fun onAction(
+    context: Context,
+    glanceId: GlanceId,
+    parameters: ActionParameters,
+  ) {
+    val eventType = parameters[HeartbeatTypeKey] ?: "thinking_of_you"
+    NearUsBackgroundSender.sendHeartbeat(context, eventType, fallbackOpenApp = true)
+  }
+}
+
+class TriggerSosAction : ActionCallback {
+  override suspend fun onAction(
+    context: Context,
+    glanceId: GlanceId,
+    parameters: ActionParameters,
+  ) {
+    NearUsBackgroundSender.sendSos(context, fallbackOpenApp = true)
+  }
+}
+
 @Composable
 @OptIn(ExperimentalGlanceApi::class)
 private fun HeartbeatWidgetContent(
@@ -201,9 +228,6 @@ private fun HeartbeatWidgetContent(
   val size = LocalSize.current
   val compact = size.width < 230.dp
   val openIntent = remember(context) { widgetIntent(context, "nearus://") }
-  val sosIntent = remember(context) { widgetIntent(context, "nearus://emergency") }
-  val thinkingIntent = remember(context) { widgetIntent(context, "nearus://widget-heartbeat?type=thinking_of_you") }
-  val hugIntent = remember(context) { widgetIntent(context, "nearus://widget-heartbeat?type=hug") }
 
   Column(
     modifier = GlanceModifier.fillMaxSize().background(imageProvider = ImageProvider(R.drawable.nearus_widget_card)).padding(12.dp),
@@ -224,7 +248,7 @@ private fun HeartbeatWidgetContent(
       Box(
         modifier = GlanceModifier.height(22.dp).padding(horizontal = 8.dp)
           .background(imageProvider = ImageProvider(R.drawable.nearus_widget_danger))
-          .clickable(actionStartActivity(sosIntent)),
+          .clickable(actionRunCallback<TriggerSosAction>()),
         contentAlignment = Alignment.Center
       ) {
         Text("SOS", style = TextStyle(color = ColorProvider(DangerText), fontWeight = FontWeight.Bold, fontSize = 11.sp))
@@ -249,7 +273,10 @@ private fun HeartbeatWidgetContent(
       Box(
         modifier = GlanceModifier.defaultWeight().height(if (compact) 36.dp else 40.dp)
           .background(imageProvider = ImageProvider(R.drawable.nearus_widget_primary))
-          .clickable(actionStartActivity(if (paired) thinkingIntent else openIntent)),
+          .clickable(
+            if (paired) actionRunCallback<SendHeartbeatAction>(actionParametersOf(HeartbeatTypeKey to "thinking_of_you"))
+            else actionStartActivity(openIntent)
+          ),
         contentAlignment = Alignment.Center
       ) {
         Text(
@@ -263,7 +290,7 @@ private fun HeartbeatWidgetContent(
         Box(
           modifier = GlanceModifier.defaultWeight().height(40.dp)
             .background(imageProvider = ImageProvider(R.drawable.nearus_widget_secondary))
-            .clickable(actionStartActivity(hugIntent)),
+            .clickable(actionRunCallback<SendHeartbeatAction>(actionParametersOf(HeartbeatTypeKey to "hug"))),
           contentAlignment = Alignment.Center
         ) {
           Text("Send a hug", style = TextStyle(color = ColorProvider(White), fontWeight = FontWeight.Bold, fontSize = 12.5.sp), maxLines = 1)
@@ -328,7 +355,7 @@ private fun EmergencyWidgetContent(context: Context, status: String) {
     verticalAlignment = Alignment.Vertical.CenterVertically,
     horizontalAlignment = Alignment.Horizontal.Start
   ) {
-    Row(verticalAlignment = Alignment.Vertical.CenterVertically, modifier = GlanceModifier.fillMaxWidth()) {
+    Row(verticalAlignment = Alignment.Vertical.CenterVertically, modifier = GlanceModifier.fillMaxWidth().clickable(actionStartActivity(sosIntent))) {
       Box(modifier = GlanceModifier.size(8.dp).background(ColorProvider(DangerDot))) {}
       Spacer(modifier = GlanceModifier.width(7.dp))
       Text("SAFETY", style = TextStyle(color = ColorProvider(DangerText), fontWeight = FontWeight.Bold, fontSize = 11.sp))
@@ -341,10 +368,10 @@ private fun EmergencyWidgetContent(context: Context, status: String) {
       Box(
         modifier = GlanceModifier.defaultWeight().height(38.dp)
           .background(imageProvider = ImageProvider(R.drawable.nearus_widget_danger))
-          .clickable(actionStartActivity(sosIntent)),
+          .clickable(actionRunCallback<TriggerSosAction>()),
         contentAlignment = Alignment.Center
       ) {
-        Text("Open SOS", style = TextStyle(color = ColorProvider(DangerText), fontWeight = FontWeight.Bold, fontSize = 12.5.sp), maxLines = 1)
+        Text("Send SOS", style = TextStyle(color = ColorProvider(DangerText), fontWeight = FontWeight.Bold, fontSize = 12.5.sp), maxLines = 1)
       }
       Spacer(modifier = GlanceModifier.width(8.dp))
       Box(
@@ -389,10 +416,7 @@ private fun LastMetWidgetContent(context: Context, label: String, sub: String, t
 @OptIn(ExperimentalGlanceApi::class)
 private fun QuickWidgetContent(context: Context, paired: Boolean) {
   val openIntent = remember(context) { widgetIntent(context, "nearus://") }
-  val thinkingIntent = remember(context) { widgetIntent(context, "nearus://widget-heartbeat?type=thinking_of_you") }
-  val missIntent = remember(context) { widgetIntent(context, "nearus://widget-heartbeat?type=missing_you") }
   val orbitIntent = remember(context) { widgetIntent(context, "nearus://orbit") }
-  val sosIntent = remember(context) { widgetIntent(context, "nearus://emergency") }
 
   Column(
     modifier = GlanceModifier.fillMaxSize().background(imageProvider = ImageProvider(R.drawable.nearus_widget_card)).padding(10.dp),
@@ -402,7 +426,10 @@ private fun QuickWidgetContent(context: Context, paired: Boolean) {
       Box(
         modifier = GlanceModifier.defaultWeight().fillMaxSize()
           .background(imageProvider = ImageProvider(R.drawable.nearus_widget_primary))
-          .clickable(actionStartActivity(if (paired) thinkingIntent else openIntent)),
+          .clickable(
+            if (paired) actionRunCallback<SendHeartbeatAction>(actionParametersOf(HeartbeatTypeKey to "thinking_of_you"))
+            else actionStartActivity(openIntent)
+          ),
         contentAlignment = Alignment.Center
       ) {
         Text("Thinking", style = TextStyle(color = ColorProvider(Teal), fontWeight = FontWeight.Bold, fontSize = 13.sp), maxLines = 1)
@@ -411,7 +438,10 @@ private fun QuickWidgetContent(context: Context, paired: Boolean) {
       Box(
         modifier = GlanceModifier.defaultWeight().fillMaxSize()
           .background(imageProvider = ImageProvider(R.drawable.nearus_widget_secondary))
-          .clickable(actionStartActivity(if (paired) missIntent else openIntent)),
+          .clickable(
+            if (paired) actionRunCallback<SendHeartbeatAction>(actionParametersOf(HeartbeatTypeKey to "missing_you"))
+            else actionStartActivity(openIntent)
+          ),
         contentAlignment = Alignment.Center
       ) {
         Text("Miss you", style = TextStyle(color = ColorProvider(White), fontWeight = FontWeight.Bold, fontSize = 13.sp), maxLines = 1)
@@ -431,7 +461,7 @@ private fun QuickWidgetContent(context: Context, paired: Boolean) {
       Box(
         modifier = GlanceModifier.defaultWeight().fillMaxSize()
           .background(imageProvider = ImageProvider(R.drawable.nearus_widget_danger))
-          .clickable(actionStartActivity(sosIntent)),
+          .clickable(actionRunCallback<TriggerSosAction>()),
         contentAlignment = Alignment.Center
       ) {
         Text("SOS", style = TextStyle(color = ColorProvider(DangerText), fontWeight = FontWeight.Bold, fontSize = 13.sp), maxLines = 1)

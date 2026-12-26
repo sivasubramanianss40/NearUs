@@ -136,6 +136,7 @@ class NearUsWidgetModule : Module() {
 
     AsyncFunction("clear") Coroutine { ->
       val context = appContext.reactContext?.applicationContext ?: return@Coroutine
+      NearUsBackgroundSender.clearAuth(context)
       context.getSharedPreferences(NearUsGlanceWidget.PREFERENCES, Context.MODE_PRIVATE)
         .edit()
         .remove(NearUsGlanceWidget.PARTNER_NAME)
@@ -210,6 +211,12 @@ class NearUsWidgetModule : Module() {
     AsyncFunction("showQuickBarConfirmation") { title: String, body: String ->
       val context = appContext.reactContext?.applicationContext ?: return@AsyncFunction Unit
       NearUsQuickBarManager.showConfirmation(context, title, body)
+      return@AsyncFunction Unit
+    }
+
+    AsyncFunction("syncAuth") { supabaseUrl: String?, anonKey: String?, accessToken: String?, partnerName: String? ->
+      val context = appContext.reactContext?.applicationContext ?: return@AsyncFunction Unit
+      NearUsBackgroundSender.saveAuth(context, supabaseUrl, anonKey, accessToken, partnerName)
       return@AsyncFunction Unit
     }
   }

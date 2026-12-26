@@ -13,6 +13,9 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.core.app.NotificationCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 object NearUsQuickBarBridge {
   @Volatile
@@ -248,35 +251,29 @@ class NearUsQuickBarReceiver : BroadcastReceiver() {
         }
       }
       NearUsQuickBarManager.ACTION_THINKING -> {
-        val handledByJs = NearUsQuickBarBridge.emit("thinking_of_you")
-        if (!handledByJs) {
-          val launch = Intent(Intent.ACTION_VIEW, Uri.parse("nearus://widget-heartbeat?type=thinking_of_you")).apply {
-            setPackage(appContext.packageName)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-          }
+        val pending = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
           try {
-            appContext.startActivity(launch)
-          } catch (_: Throwable) {
+            val handledByJs = NearUsQuickBarBridge.emit("thinking_of_you")
+            if (!handledByJs) {
+              NearUsBackgroundSender.sendHeartbeat(appContext, "thinking_of_you", fallbackOpenApp = true)
+            }
+          } finally {
+            pending.finish()
           }
-        }
-        if (NearUsQuickBarManager.isEnabled(appContext)) {
-          NearUsQuickBarManager.show(appContext)
         }
       }
       NearUsQuickBarManager.ACTION_SOS -> {
-        val handledByJs = NearUsQuickBarBridge.emit("sos")
-        if (!handledByJs) {
-          val launch = Intent(Intent.ACTION_VIEW, Uri.parse("nearus://emergency")).apply {
-            setPackage(appContext.packageName)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-          }
+        val pending = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
           try {
-            appContext.startActivity(launch)
-          } catch (_: Throwable) {
+            val handledByJs = NearUsQuickBarBridge.emit("sos")
+            if (!handledByJs) {
+              NearUsBackgroundSender.sendSos(appContext, fallbackOpenApp = true)
+            }
+          } finally {
+            pending.finish()
           }
-        }
-        if (NearUsQuickBarManager.isEnabled(appContext)) {
-          NearUsQuickBarManager.show(appContext)
         }
       }
     }
