@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Easing, Keyboard, PanResponder, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, Keyboard, PanResponder, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Tabs, router, usePathname, type Href } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
@@ -94,7 +94,7 @@ function CenterHeartButton({ onNotify }: { onNotify: (msg: string, sticky?: bool
   );
 }
 
-function FloatingTabBar({ state, navigation, swipeX }: BottomTabBarProps & { swipeX: Animated.Value }) {
+function FloatingTabBar({ state, navigation }: BottomTabBarProps) {
   const insets = useSafeAreaInsets();
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -132,20 +132,12 @@ function FloatingTabBar({ state, navigation, swipeX }: BottomTabBarProps & { swi
     }
   };
 
-  const counterSwipeX = useMemo(() => Animated.multiply(swipeX, -1), [swipeX]);
-
   if (keyboardOpen) return null;
 
   const bottomOffset = Math.max(insets.bottom + 8, 14);
 
   return (
-    <Animated.View
-      style={[
-        styles.floatingWrap,
-        { bottom: bottomOffset, transform: [{ translateX: counterSwipeX }] },
-      ]}
-      pointerEvents="box-none"
-    >
+    <View style={[styles.floatingWrap, { bottom: bottomOffset }]} pointerEvents="box-none">
       {toast ? (
         <Animated.View pointerEvents="none" style={[styles.toastPill, { opacity: toastOpacity }]}>
           <View style={styles.toastDot} />
@@ -205,7 +197,7 @@ function FloatingTabBar({ state, navigation, swipeX }: BottomTabBarProps & { swi
           );
         })}
       </View>
-    </Animated.View>
+    </View>
   );
 }
 
@@ -213,7 +205,7 @@ export default function TabsLayout() {
   const pathname = usePathname();
   const currentIdxRef = useRef(swipeIndexForPath(pathname));
   const keyboardOpenRef = useRef(false);
-  const swipeX = useRef(new Animated.Value(0)).current;
+  const swipedRef = useRef(false);
 
   useEffect(() => {
     currentIdxRef.current = swipeIndexForPath(pathname);
@@ -239,86 +231,58 @@ export default function TabsLayout() {
           const idx = currentIdxRef.current;
           if (idx < 0) return false;
           return (
-            Math.abs(gesture.dx) > 12 &&
-            Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.25
+            Math.abs(gesture.dx) > 14 &&
+            Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.3
           );
         },
-        onPanResponderTerminationRequest: () => false,
-        onPanResponderMove: (_, gesture) => {
-          const idx = currentIdxRef.current;
-          const goingRight = gesture.dx > 0;
-          const atEdge =
-            (goingRight && idx <= 0) || (!goingRight && idx >= SWIPE_TABS.length - 1);
-          const factor = atEdge ? 0.08 : 0.18;
-          const clamped = Math.max(-18, Math.min(18, gesture.dx * factor));
-          swipeX.setValue(clamped);
+        onPanResponderGrant: () => {
+          swipedRef.current = false;
         },
+        onPanResponderTerminationRequest: () => false,
         onPanResponderRelease: (_, gesture) => {
+          if (swipedRef.current) return;
           const idx = currentIdxRef.current;
           const threshold = Math.abs(gesture.dx) > 38 || Math.abs(gesture.vx) > 0.28;
+          if (idx < 0 || !threshold) return;
+
           let targetIdx = idx;
+          if (gesture.dx < 0 && idx < SWIPE_TABS.length - 1) targetIdx = idx + 1;
+          else if (gesture.dx > 0 && idx > 0) targetIdx = idx - 1;
 
-          if (idx >= 0 && threshold) {
-            if (gesture.dx < 0 && idx < SWIPE_TABS.length - 1) targetIdx = idx + 1;
-            else if (gesture.dx > 0 && idx > 0) targetIdx = idx - 1;
-          }
-
-          if (targetIdx !== idx && targetIdx >= 0 && targetIdx < SWIPE_TABS.length) {
-            const enterFrom = targetIdx > idx ? 12 : -12;
+          if (targetIdx !== idx) {
+            swipedRef.current = true;
             tapHaptic();
             currentIdxRef.current = targetIdx;
             router.navigate(SWIPE_TABS[targetIdx].href as unknown as Href);
-            swipeX.setValue(enterFrom);
-            Animated.timing(swipeX, {
-              toValue: 0,
-              duration: 180,
-              easing: Easing.out(Easing.cubic),
-              useNativeDriver: true,
-            }).start();
-            return;
           }
-
-          Animated.timing(swipeX, {
-            toValue: 0,
-            duration: 140,
-            easing: Easing.out(Easing.cubic),
-            useNativeDriver: true,
-          }).start();
         },
         onPanResponderTerminate: () => {
-          Animated.timing(swipeX, {
-            toValue: 0,
-            duration: 140,
-            easing: Easing.out(Easing.cubic),
-            useNativeDriver: true,
-          }).start();
+          swipedRef.current = false;
         },
       }),
-    [swipeX],
+    [],
   );
 
   return (
     <View style={styles.tabsRoot} {...panResponder.panHandlers}>
-      <Animated.View style={[styles.tabsInner, { transform: [{ translateX: swipeX }] }]}>
-        <Tabs
-          tabBar={(props) => <FloatingTabBar {...props} swipeX={swipeX} />}
-          screenOptions={{
-            headerShown: false,
-            freezeOnBlur: true,
-            sceneStyle: { backgroundColor: colors.background },
-            animation: 'fade',
-            transitionSpec: { animation: 'timing', config: { duration: 110 } },
-          }}
-        >
-          <Tabs.Screen name="index" />
-          <Tabs.Screen name="orbit" />
-          <Tabs.Screen name="heart-action" />
-          <Tabs.Screen name="connect" />
-          <Tabs.Screen name="live" />
-          <Tabs.Screen name="settings" options={{ href: null }} />
-          <Tabs.Screen name="memories" options={{ href: null }} />
-        </Tabs>
-      </Animated.View>
+      <Tabs
+        tabBar={(props) => <FloatingTabBar {...props} />}
+        screenOptions={{
+          headerShown: false,
+          freezeOnBlur: false,
+          sceneStyle: { backgroundColor: colors.background },
+          animation: 'shift',
+          transitionSpec: { animation: 'timing', config: { duration: 180 } },
+        }}
+      >
+        <Tabs.Screen name="index" />
+        <Tabs.Screen name="orbit" />
+        <Tabs.Screen name="heart-action" />
+        <Tabs.Screen name="connect" />
+        <Tabs.Screen name="live" />
+        <Tabs.Screen name="settings" options={{ href: null }} />
+        <Tabs.Screen name="memories" options={{ href: null }} />
+      </Tabs>
     </View>
   );
 }
@@ -328,9 +292,6 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: colors.background,
     overflow: 'hidden',
-  },
-  tabsInner: {
-    flex: 1,
   },
   floatingWrap: {
     position: 'absolute',
