@@ -4,7 +4,12 @@ import { router, Stack } from 'expo-router';
 import { answerCall, callHref, declineCall } from '@/services/calls';
 import { acknowledgeEmergency, startEmergency } from '@/services/emergency';
 import { dispatchEmergencyNotification, NOTIFICATION_ACTIONS, setupNotificationPresentation } from '@/services/notifications';
-import { showQuickBarNotification, syncQuickBarNotification } from '@/services/quickBar';
+import {
+  getPartnerFirstName,
+  showQuickBarConfirmation,
+  showQuickBarNotification,
+  syncQuickBarNotification,
+} from '@/services/quickBar';
 import { sendHeartbeat } from '@/services/pairing';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -27,9 +32,10 @@ Notifications.setNotificationHandler({
     const kind = notification.request.content.data?.kind;
     const isEmergency = kind === 'emergency';
     const isQuickBar = kind === 'quick_bar';
+    const isQuickBarConfirm = kind === 'quick_bar_confirm';
     return {
       shouldShowAlert: true,
-      shouldPlaySound: !isQuickBar,
+      shouldPlaySound: !isQuickBar && !isQuickBarConfirm,
       shouldSetBadge: isEmergency,
       priority: isEmergency
         ? Notifications.AndroidNotificationPriority.MAX
@@ -87,27 +93,33 @@ async function handleNotificationResponse(response: Notifications.NotificationRe
 
   // Always-on quick bar actions
   if (actionId === NOTIFICATION_ACTIONS.quickThinking) {
+    const name = await getPartnerFirstName();
     try {
       await sendHeartbeat('thinking_of_you');
-      await showQuickBarNotification('Sent · Thinking of you');
+      await showQuickBarNotification(`Thinking of you sent to ${name} ✓`);
+      await showQuickBarConfirmation(`Sent to ${name}`, `Thinking of you was shared with ${name}.`);
     } catch {
-      await showQuickBarNotification('Could not send — open NearUs to check connection.');
+      await showQuickBarNotification(`Could not send to ${name} — check connection.`);
+      await showQuickBarConfirmation('Could not send', `Thinking of you could not be shared with ${name}.`);
     }
     return;
   }
   if (actionId === NOTIFICATION_ACTIONS.quickTrack) {
-    void syncQuickBarNotification();
+    const name = await getPartnerFirstName();
+    void showQuickBarNotification(`Tracking live with ${name}…`);
     router.push('/(tabs)/orbit');
     return;
   }
   if (actionId === NOTIFICATION_ACTIONS.quickSos) {
+    const name = await getPartnerFirstName();
     try {
       const { eventId } = await startEmergency('sos');
       if (eventId) void dispatchEmergencyNotification(eventId).catch(() => undefined);
+      await showQuickBarNotification(`SOS alert sent to ${name}`);
+      await showQuickBarConfirmation(`SOS sent to ${name}`, `Emergency alert was shared with ${name}.`);
     } catch {
-      // Emergency screen lets the user retry if network failed
+      await showQuickBarNotification(`SOS opened — retry alert for ${name}`);
     }
-    void syncQuickBarNotification();
     router.push('/emergency');
     return;
   }

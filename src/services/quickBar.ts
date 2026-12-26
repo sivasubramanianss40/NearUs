@@ -10,6 +10,7 @@ import { readCachedAccount } from '@/services/sessionCache';
 
 const QUICK_BAR_KEY = 'nearus.settings.quick-bar-enabled';
 export const QUICK_BAR_NOTIFICATION_ID = 'nearus-always-on-quick-bar';
+const QUICK_BAR_CONFIRM_ID = 'nearus-quick-bar-confirm';
 
 export async function getQuickBarEnabled(): Promise<boolean> {
   try {
@@ -19,20 +20,25 @@ export async function getQuickBarEnabled(): Promise<boolean> {
   }
 }
 
+export async function getPartnerFirstName(): Promise<string> {
+  const cached = await readCachedAccount().catch(() => null);
+  const first = cached?.partnerName?.trim().split(' ')[0];
+  return first && first.length > 0 ? first : 'your partner';
+}
+
 export async function showQuickBarNotification(statusOverride?: string): Promise<boolean> {
   await setupNotificationPresentation();
   const perm = await Notifications.getPermissionsAsync().catch(() => null);
   if (!perm?.granted) return false;
 
-  const cached = await readCachedAccount().catch(() => null);
-  const partnerFirst = cached?.partnerName?.trim().split(' ')[0];
-  const title = partnerFirst ? `NearUs · ${partnerFirst}` : 'NearUs Quick Bar';
+  const partnerFirst = await getPartnerFirstName();
+  const title = partnerFirst !== 'your partner' ? `NearUs · ${partnerFirst}` : 'NearUs Quick Bar';
   const body =
     statusOverride ??
     'Tap an action below — Thinking of you, Track, or SOS.';
 
-  await Notifications.dismissNotificationAsync(QUICK_BAR_NOTIFICATION_ID).catch(() => undefined);
-
+  // Schedule directly with the same identifier so Android updates the ongoing
+  // notification in place without removing or flickering it.
   await Notifications.scheduleNotificationAsync({
     identifier: QUICK_BAR_NOTIFICATION_ID,
     content: {
@@ -55,9 +61,43 @@ export async function showQuickBarNotification(statusOverride?: string): Promise
   return true;
 }
 
+/**
+ * Posts a brief, silent heads-up confirmation banner so the user sees
+ * immediately who received their quick-bar action even if the shade collapsed.
+ */
+export async function showQuickBarConfirmation(title: string, body: string): Promise<void> {
+  await setupNotificationPresentation();
+  const perm = await Notifications.getPermissionsAsync().catch(() => null);
+  if (!perm?.granted) return;
+
+  await Notifications.scheduleNotificationAsync({
+    identifier: QUICK_BAR_CONFIRM_ID,
+    content: {
+      title,
+      body,
+      sound: false,
+      sticky: false,
+      autoDismiss: true,
+      priority: Notifications.AndroidNotificationPriority.HIGH,
+      data: { kind: 'quick_bar_confirm' },
+      ...(Platform.OS === 'android' ? { color: '#2DD4BF' } : {}),
+    },
+    trigger:
+      Platform.OS === 'android'
+        ? { channelId: NOTIFICATION_CHANNELS.quickBarConfirm }
+        : null,
+  }).catch(() => undefined);
+
+  // Auto-clear the transient confirmation after 4 seconds (never touches the pinned bar).
+  setTimeout(() => {
+    void Notifications.dismissNotificationAsync(QUICK_BAR_CONFIRM_ID).catch(() => undefined);
+  }, 4000);
+}
+
 export async function hideQuickBarNotification(): Promise<void> {
   await Notifications.dismissNotificationAsync(QUICK_BAR_NOTIFICATION_ID).catch(() => undefined);
   await Notifications.cancelScheduledNotificationAsync(QUICK_BAR_NOTIFICATION_ID).catch(() => undefined);
+  await Notifications.dismissNotificationAsync(QUICK_BAR_CONFIRM_ID).catch(() => undefined);
 }
 
 /**

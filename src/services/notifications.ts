@@ -15,6 +15,7 @@ export const NOTIFICATION_CHANNELS = {
   calls: 'calls',
   emergency: 'emergency',
   quickBar: 'quick_bar',
+  quickBarConfirm: 'quick_bar_confirm',
   default: 'default',
 } as const;
 
@@ -124,6 +125,16 @@ export async function setupNotificationPresentation(): Promise<void> {
         showBadge: false,
         enableLights: false,
         lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+      }),
+      Notifications.setNotificationChannelAsync(NOTIFICATION_CHANNELS.quickBarConfirm, {
+        name: 'Quick Action Confirmations',
+        description: 'Silent confirmation banner when a quick bar action is sent.',
+        importance: Notifications.AndroidImportance.HIGH,
+        sound: null,
+        enableVibrate: false,
+        showBadge: false,
+        enableLights: false,
+        lockscreenVisibility: Notifications.AndroidNotificationVisibility.PRIVATE,
       }),
     ]).catch(() => undefined);
   }
