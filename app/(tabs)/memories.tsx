@@ -136,13 +136,17 @@ export default function MemoriesScreen() {
         return Alert.alert('Photo permission needed', 'Allow photo access in device settings to add a picture.');
       }
     }
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images'],
-      allowsEditing: true,
-      quality: 0.78,
-      base64: true,
-    });
-    if (!result.canceled) setPhoto(result.assets[0] ?? null);
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: false,
+        quality: 0.78,
+        base64: true,
+      });
+      if (!result.canceled) setPhoto(result.assets[0] ?? null);
+    } catch (pickerError) {
+      Alert.alert('Could not open photo picker', pickerError instanceof Error ? pickerError.message : 'Please try again.');
+    }
   }
 
   async function submit() {

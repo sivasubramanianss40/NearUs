@@ -268,13 +268,18 @@ export default function ConnectScreen() {
         ]);
       }
     }
-    const res = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images'],
-      allowsEditing: true,
-      aspect: [1, 1],
-      quality: 0.78,
-      base64: true,
-    });
+    let res: ImagePicker.ImagePickerResult;
+    try {
+      res = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: false,
+        quality: 0.78,
+        base64: true,
+      });
+    } catch (pickerError) {
+      Alert.alert('Could not open photo picker', pickerError instanceof Error ? pickerError.message : 'Please try again.');
+      return;
+    }
     if (res.canceled || !res.assets[0]) return;
     const asset = res.assets[0];
     setUploadingPhoto(true);

@@ -540,13 +540,18 @@ export default function HomeScreen() {
         return;
       }
     }
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images'],
-      allowsEditing: true,
-      aspect: [1, 1],
-      quality: 0.78,
-      base64: true,
-    });
+    let result: ImagePicker.ImagePickerResult;
+    try {
+      result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: false,
+        quality: 0.78,
+        base64: true,
+      });
+    } catch (pickerError) {
+      Alert.alert('Could not open photo picker', pickerError instanceof Error ? pickerError.message : 'Please try again.');
+      return;
+    }
     if (result.canceled || !result.assets[0]?.uri) return;
     try {
       const nextPath = await uploadProfileAvatar(userId, myAvatarPath, result.assets[0]);
