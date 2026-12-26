@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { supabase } from '@/services/supabase';
 import { loadPairing } from '@/services/pairing';
 import { loadSharedLocations, loadSharingPreferences, publishCurrentLocation, setSharingPreferences, type LocationUpdate, type SharingPreferences } from '@/services/location';
 import { colors, radius, spacing } from '@/theme/tokens';
+import { Alert } from '@/services/alert';
 
 const defaults: SharingPreferences = { location_enabled: false, emergency_location_enabled: false, emergency_audio_preference: false, emergency_video_preference: false };
 

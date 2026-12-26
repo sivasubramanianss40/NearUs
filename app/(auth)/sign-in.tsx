@@ -1,16 +1,18 @@
 import { useState } from 'react';
-import { Alert, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { Link, router, useLocalSearchParams } from 'expo-router';
 import { AuthField } from '@/components/AuthField';
 import { PrimaryButton } from '@/components/PrimaryButton';
 import { supabase } from '@/services/supabase';
-import { colors, spacing } from '@/theme/tokens';
+import { colors, radius, spacing } from '@/theme/tokens';
+import { Alert } from '@/services/alert';
 
 export default function SignInScreen() {
   const { invite } = useLocalSearchParams<{ invite?: string }>();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
+  const { width } = useWindowDimensions();
 
   async function signIn() {
     const normalizedEmail = email.trim().toLowerCase();
@@ -38,22 +40,23 @@ export default function SignInScreen() {
 
   return (
     <KeyboardAvoidingView style={styles.root} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView contentContainerStyle={[styles.content, { paddingHorizontal: width < 360 ? 16 : 24, paddingTop: width < 380 ? 22 : 34 }]} keyboardShouldPersistTaps="handled">
+        <View style={styles.page}>
         <View style={styles.brand}>
           <View style={styles.mark}><View style={styles.dot} /><View style={styles.dot} /></View>
-          <Text style={styles.wordmark}>NearUs</Text>
-          <Text style={styles.tagline}>Always close. Always by choice.</Text>
+          <View><Text style={styles.wordmark}>NearUs<Text style={styles.wordmarkDot}>.</Text></Text><Text style={styles.tagline}>ALWAYS CLOSE. ALWAYS BY CHOICE.</Text></View>
         </View>
         <View style={styles.form}>
-          <Text style={styles.title}>Welcome back</Text>
-          <Text style={styles.subtitle}>Sign in to your private space together.</Text>
+          <View style={styles.intro}><Text style={styles.kicker}>WELCOME BACK</Text><Text style={styles.title}>Stay close.</Text><Text style={styles.subtitle}>Sign in to your private space together.</Text></View>
           <AuthField label="Email" value={email} onChangeText={setEmail} placeholder="you@example.com" keyboardType="email-address" autoCapitalize="none" />
           <AuthField label="Password" value={password} onChangeText={setPassword} placeholder="Your password" secureTextEntry autoCapitalize="none" />
           <Text onPress={resetPassword} accessibilityRole="button" style={styles.reset}>Forgot password?</Text>
           <PrimaryButton onPress={signIn} loading={loading}>Sign in</PrimaryButton>
+          <View style={styles.separator}><View style={styles.line} /><Text style={styles.or}>YOUR SPACE IS WAITING</Text><View style={styles.line} /></View>
           <View style={styles.footer}><Text style={styles.footerText}>New to NearUs? </Text><Link href="/(auth)/sign-up" style={styles.link}>Create an account</Link></View>
         </View>
         <Text style={styles.privacy}>Your relationship, your boundaries. Sharing is always your choice.</Text>
+        </View>
       </ScrollView>
     </KeyboardAvoidingView>
   );
@@ -61,18 +64,25 @@ export default function SignInScreen() {
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.background },
-  content: { flexGrow: 1, paddingHorizontal: 28, paddingTop: 72, paddingBottom: 28, justifyContent: 'space-between' },
-  brand: { alignItems: 'center', gap: 8 },
-  mark: { height: 48, width: 64, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 0 },
-  dot: { width: 27, height: 27, borderRadius: 20, borderWidth: 3, borderColor: colors.accent, marginHorizontal: -3 },
-  wordmark: { color: colors.text, fontSize: 25, fontWeight: '700', letterSpacing: 0.4 },
-  tagline: { color: colors.textMuted, fontSize: 14 },
-  form: { gap: spacing.md, marginTop: 54 },
-  title: { color: colors.text, fontSize: 30, fontWeight: '700', letterSpacing: -0.7 },
-  subtitle: { color: colors.textMuted, fontSize: 15, marginTop: -8, marginBottom: spacing.sm },
-  reset: { color: colors.accent, fontSize: 14, fontWeight: '600', alignSelf: 'flex-end', paddingVertical: 4 },
-  footer: { flexDirection: 'row', justifyContent: 'center', marginTop: spacing.sm },
-  footerText: { color: colors.textMuted, fontSize: 14 },
-  link: { color: colors.accent, fontSize: 14, fontWeight: '600' },
-  privacy: { color: colors.textMuted, textAlign: 'center', fontSize: 12, lineHeight: 18, marginTop: 48 },
+  content: { flexGrow: 1, paddingBottom: 20, alignItems: 'center' },
+  page: { width: '100%', maxWidth: 520, flex: 1, justifyContent: 'center' },
+  brand: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 13, marginBottom: 24 },
+  mark: { height: 44, width: 56, flexDirection: 'row', alignItems: 'center', justifyContent: 'center' },
+  dot: { width: 25, height: 25, borderRadius: 20, borderWidth: 2.5, borderColor: colors.accent, marginHorizontal: -3 },
+  wordmark: { color: colors.text, fontSize: 24, fontWeight: '800', letterSpacing: -0.6, fontFamily: Platform.OS === 'android' ? 'sans-serif' : undefined },
+  wordmarkDot: { color: colors.lime },
+  tagline: { color: colors.textMuted, fontSize: 9, fontWeight: '700', letterSpacing: 1.1, marginTop: 3, fontFamily: Platform.OS === 'android' ? 'sans-serif' : undefined },
+  form: { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, borderRadius: radius.lg, padding: 22, gap: spacing.md, shadowColor: '#000', shadowOpacity: 0.16, shadowRadius: 20, shadowOffset: { width: 0, height: 10 }, elevation: 3 },
+  intro: { gap: 7, marginBottom: 4 },
+  kicker: { color: colors.lime, fontSize: 10, fontWeight: '800', letterSpacing: 1.6, fontFamily: Platform.OS === 'android' ? 'sans-serif' : undefined },
+  title: { color: colors.text, fontSize: 30, fontWeight: '800', letterSpacing: -0.8, fontFamily: Platform.OS === 'android' ? 'sans-serif' : undefined },
+  subtitle: { color: colors.textMuted, fontSize: 14, lineHeight: 21, fontFamily: Platform.OS === 'android' ? 'sans-serif' : undefined },
+  reset: { color: colors.accent, fontSize: 13, fontWeight: '700', alignSelf: 'flex-end', paddingVertical: 2, fontFamily: Platform.OS === 'android' ? 'sans-serif' : undefined },
+  separator: { flexDirection: 'row', alignItems: 'center', gap: 9, marginTop: 2 },
+  line: { height: 1, flex: 1, backgroundColor: colors.border },
+  or: { color: colors.textMuted, fontSize: 9, fontWeight: '700', letterSpacing: 0.8, fontFamily: Platform.OS === 'android' ? 'sans-serif' : undefined },
+  footer: { flexDirection: 'row', justifyContent: 'center', flexWrap: 'wrap', marginTop: 1 },
+  footerText: { color: colors.textMuted, fontSize: 13, fontFamily: Platform.OS === 'android' ? 'sans-serif' : undefined },
+  link: { color: colors.lime, fontSize: 13, fontWeight: '700', fontFamily: Platform.OS === 'android' ? 'sans-serif' : undefined },
+  privacy: { color: colors.textMuted, textAlign: 'center', fontSize: 11, lineHeight: 17, marginTop: 20, fontFamily: Platform.OS === 'android' ? 'sans-serif' : undefined },
 });

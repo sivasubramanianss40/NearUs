@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { supabase } from '@/services/supabase';
 import { loadActiveEmergencies, startEmergency, acknowledgeEmergency, endEmergency, type EmergencySession } from '@/services/emergency';
@@ -7,6 +7,7 @@ import { dispatchEmergencyNotification } from '@/services/notifications';
 import { loadPairing } from '@/services/pairing';
 import { loadSharedLocations, loadSharingPreferences, publishCurrentLocation, type LocationUpdate } from '@/services/location';
 import { colors, radius, spacing } from '@/theme/tokens';
+import { Alert } from '@/services/alert';
 
 type Contact = { id: string; contact_name: string; contact_phone: string };
 

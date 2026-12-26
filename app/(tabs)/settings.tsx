@@ -1,10 +1,11 @@
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { router } from 'expo-router';
 import { supabase } from '@/services/supabase';
 import { colors, radius, spacing } from '@/theme/tokens';
 import { getWidgetDetailsEnabled, setWidgetDetailsEnabled } from '@/services/widget';
+import { Alert } from '@/services/alert';
 
 type Preferences = { heartbeat_enabled: boolean; emergency_enabled: boolean; quiet_hours_enabled: boolean; quiet_hours_start: string | null; quiet_hours_end: string | null; timezone: string };
 type Contact = { id: string; contact_name: string; contact_phone: string; priority: number };

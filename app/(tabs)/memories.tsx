@@ -1,11 +1,12 @@
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, Alert, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
 import { supabase } from '@/services/supabase';
 import { loadPairing } from '@/services/pairing';
 import { deleteMemory, getMemoryUrl, loadMemories, saveMemory, type Memory } from '@/services/memories';
 import { colors, radius, spacing } from '@/theme/tokens';
+import { Alert } from '@/services/alert';
 
 export default function MemoriesScreen() {
   const [userId, setUserId] = useState<string | null>(null);

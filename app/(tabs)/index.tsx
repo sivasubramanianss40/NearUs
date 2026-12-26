@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Animated, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, Animated, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { supabase } from '@/services/supabase';
 import { registerPushDevice, unregisterPushDevice } from '@/services/notifications';
 import { acceptInvitation, createInvitation, endPairing, loadPairing, loadRecentHeartbeats, rejectInvitation, sendHeartbeat, type HeartbeatEvent, type HeartbeatType, type PairingInvitation } from '@/services/pairing';
 import { colors, radius, spacing } from '@/theme/tokens';
 import { setWidgetDetailsEnabled, updateNearUsWidget } from '@/services/widget';
+import { Alert } from '@/services/alert';
 
 type Profile = { display_name: string; avatar_url: string | null };
 

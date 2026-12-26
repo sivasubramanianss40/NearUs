@@ -4,6 +4,13 @@
     "slug": "nearus",
     "scheme": "nearus",
     "version": "1.0.0",
+    "icon": "./assets/icon.png",
+    "runtimeVersion": { "policy": "fingerprint" },
+    "updates": {
+      "url": "https://u.expo.dev/875273e6-d95a-4998-9b63-b77015d98ec6",
+      "checkAutomatically": "NEVER",
+      "fallbackToCacheTimeout": 0
+    },
     "orientation": "portrait",
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
@@ -27,7 +34,11 @@
       "bundleIdentifier": "app.nearus.mobile"
     },
     "android": {
-      "package": "app.nearus.mobile"
+      "package": "app.nearus.mobile",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#101817"
+      }
     },
     "extra": {
       "eas": {

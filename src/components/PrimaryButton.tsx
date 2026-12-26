@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, Text } from 'react-native';
 import { colors, radius, spacing } from '@/theme/tokens';
 
 type Props = { children: ReactNode; onPress: () => void; loading?: boolean; disabled?: boolean; variant?: 'primary' | 'quiet' };
@@ -18,6 +18,6 @@ const styles = StyleSheet.create({
   quiet: { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
   disabled: { opacity: 0.55 },
   pressed: { transform: [{ scale: 0.985 }] },
-  label: { color: colors.background, fontSize: 16, fontWeight: '700' },
+  label: { color: colors.background, fontSize: 15, fontWeight: '800', fontFamily: Platform.OS === 'android' ? 'sans-serif' : undefined },
   quietLabel: { color: colors.text },
 });
