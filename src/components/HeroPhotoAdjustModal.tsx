@@ -90,7 +90,7 @@ export function HeroPhotoAdjustModal({
   const [photoNat, setPhotoNat] = useState<{ w: number; h: number } | null>(null);
 
   const previewW = width;
-  const previewH = Math.max(280, Math.min(previewHeight, 400));
+  const previewH = Math.max(280, Math.min(previewHeight, 420));
 
   const adjustRef = useRef(adjust);
   const photoNatRef = useRef(photoNat);

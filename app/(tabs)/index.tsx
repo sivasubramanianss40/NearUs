@@ -756,8 +756,14 @@ export default function HomeScreen() {
   const orbSize = Math.min(Math.floor((width - 40 - 5 * 8) / 6), 50);
 
   const topSafePad = Math.max(insets.top + 8, 16);
+  // Keep hero frame near-square (~1.08:1) across phone widths so 1:1 profile photos fit cleanly without heavy cropping.
+  const heroMinHeight = Math.max(352, Math.min(410, Math.round(width * 0.92)));
   // Top-anchored cover geometry: fills edge-to-edge starting from the TOP of the original photo.
   const topAnchoredStyle = computeHeroImageStyle(photoNat, heroBox, heroAdjust);
+
+  useEffect(() => {
+    setPhotoNat(null);
+  }, [partnerPhoto]);
 
   return (
     <View style={styles.root}>
@@ -773,7 +779,7 @@ export default function HomeScreen() {
       >
         {/* 1 + 2 + 3. Full-Bleed Hero extending to VERY top edge (behind status bar + header + greeting) */}
         <View
-          style={[styles.heroFull, { paddingTop: topSafePad }]}
+          style={[styles.heroFull, { paddingTop: topSafePad, minHeight: heroMinHeight }]}
           onLayout={(e) => {
             const { width: lw, height: lh } = e.nativeEvent.layout;
             if (lw > 0 && lh > 0) setHeroBox({ w: lw, h: lh });
