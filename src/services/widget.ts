@@ -4,7 +4,11 @@ import { requireNativeModule } from 'expo';
 
 type NativeWidget = {
   update(partnerName: string, lastTouch: string, showDetails: boolean): Promise<void>;
+  updateOrbit?: (distanceText: string, updatedText: string, togetherText: string, showDetails: boolean) => Promise<void>;
+  updateLastMet?: (label: string, meetCountText: string, currentlyTogether: boolean, showDetails: boolean) => Promise<void>;
+  updateEmergency?: (statusText: string) => Promise<void>;
   setShowDetails(showDetails: boolean): Promise<void>;
+  clear?: () => Promise<void>;
 };
 
 const detailsKey = 'nearus.widget.show-details';
@@ -23,6 +27,34 @@ export async function updateNearUsWidget(partnerName: string, lastTouch: string)
   if (!widget) return;
   const showDetails = (await SecureStore.getItemAsync(detailsKey)) === 'true';
   await widget.update(partnerName, lastTouch, showDetails);
+}
+
+export async function updateNearUsOrbitWidget(distanceText: string, updatedText: string, togetherText: string) {
+  const widget = getNativeWidget();
+  if (!widget || typeof widget.updateOrbit !== 'function') return;
+  const showDetails = (await SecureStore.getItemAsync(detailsKey)) === 'true';
+  await widget.updateOrbit(distanceText, updatedText, togetherText, showDetails);
+}
+
+export async function updateNearUsLastMetWidget(label: string, meetCountText: string, currentlyTogether: boolean) {
+  const widget = getNativeWidget();
+  if (!widget || typeof widget.updateLastMet !== 'function') return;
+  const showDetails = (await SecureStore.getItemAsync(detailsKey)) === 'true';
+  await widget.updateLastMet(label, meetCountText, currentlyTogether, showDetails);
+}
+
+export async function updateNearUsEmergencyWidget(statusText: string) {
+  const widget = getNativeWidget();
+  if (!widget || typeof widget.updateEmergency !== 'function') return;
+  await widget.updateEmergency(statusText);
+}
+
+export async function clearNearUsWidget() {
+  await SecureStore.setItemAsync(detailsKey, 'false');
+  const widget = getNativeWidget();
+  if (!widget) return;
+  if (typeof widget.clear === 'function') await widget.clear();
+  else await widget.update('', '', false);
 }
 
 export async function getWidgetDetailsEnabled() {

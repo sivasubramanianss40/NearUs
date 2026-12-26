@@ -112,6 +112,7 @@ Display:
 - Latest heartbeat.
 - Quick interaction buttons.
 - Shared memories.
+- Last met counter with rotating 10-second QR Meet-up confirmation and farewell ("Bye, take care").
 - Emergency SOS access.
 
 The interface should be minimal, responsive and visually consistent.
@@ -236,6 +237,34 @@ Rules:
 - Camera and microphone status must be visible.
 - Calls must be explicitly initiated or accepted.
 - Media must not be recorded automatically.
+
+## MODULE 07B — Live Check-in & Quick Voice (Mutual Opt-in)
+
+Replaces the `Settings` slot in the bottom navigation bar (`Settings` remains accessible from the Home top-right header gear icon).
+
+Purpose:
+Enable fast, warm, friction-light check-ins between two paired partners who have **both** explicitly enabled the corresponding permission toggles in Settings.
+
+Features:
+
+- **Camera Check-in (Front / Back)**: Request or join a visible live video check-in session (using LiveKit / WebRTC) with front/back camera switching.
+- **Audio Check-in**: Request or join a visible live voice-only check-in session to hear what is happening together.
+- **Push-to-Talk / Voice Drop**: Send a quick short voice note or speak inside an active, accepted Live session with instant mute/stop controls.
+- **Mutual Settings Toggles**:
+  - `live_camera_checkin_enabled` (default `false`) — allows incoming camera check-in requests and visible live view once both partners enable it.
+  - `live_audio_checkin_enabled` (default `false`) — allows incoming audio check-in requests and visible live audio once both partners enable it.
+  - `live_voice_drop_enabled` (default `false`) — allows quick voice drops / push-to-talk clips with clear notification & playback controls.
+  - All three toggles are **per-user, mutual, explicit, and revocable anytime**.
+
+Transparency & safety rules:
+
+- Both partners must independently enable each toggle in Settings before the feature unlocks.
+- Every active camera, microphone, or speaker session **must** display a clear visible in-app indicator, persistent Android foreground notification (when minimized), and an instant one-tap **Stop / End** button for the device owner.
+- Respects Android and iOS runtime permissions and OS-level camera/microphone indicators — no hidden, covert, or unnotified activation, and no bypassing OS permission prompts.
+- Unpairing immediately resets all three live check-in toggles to `false` and ends any active session.
+- Media is never recorded or stored automatically.
+
+---
 
 ## MODULE 08 — Emergency SOS
 
@@ -506,9 +535,13 @@ Recommended fields:
 - user_id
 - partner_id
 - location_enabled
+- background_location_enabled
 - emergency_location_enabled
 - emergency_audio_preference
 - emergency_video_preference
+- live_camera_checkin_enabled
+- live_audio_checkin_enabled
+- live_voice_drop_enabled
 - updated_at
 
 ### location_updates
@@ -615,11 +648,11 @@ Use colours consistently.
 
 1. Home
 2. Orbit
-3. Connection
-4. Memories
-5. Settings
+3. Center Heart Action (`Thinking of you`)
+4. Connect
+5. Live Check-in *(replaces Settings in bottom bar)*
 
-Emergency SOS should remain accessible from the main experience without making the entire interface look like an emergency application.
+`Settings` stays accessible from the top-right gear icon on Home, and `Memories` opens directly from the Home card. Emergency SOS remains accessible from Home without making the entire interface look like an emergency application.
 
 ---
 

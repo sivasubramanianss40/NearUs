@@ -1,0 +1,657 @@
+import { useCallback, useState } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
+import { router, useFocusEffect, type Href } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { CameraView, useCameraPermissions } from 'expo-camera';
+import { Ionicons } from '@expo/vector-icons';
+import { supabase } from '@/services/supabase';
+import { loadPairing, sendHeartbeat } from '@/services/pairing';
+import { callHref, startCall, type CallType } from '@/services/calls';
+import {
+  defaultLiveCheckinPreferences,
+  loadMutualLiveCheckinState,
+  type MutualLiveCheckinState,
+} from '@/services/liveCheckin';
+import { readCachedAccount, resolveConnectedUser } from '@/services/sessionCache';
+import { successHaptic, tapHaptic } from '@/services/haptics';
+import { ModernRefreshScroll, ScalePressable } from '@/components/ui/UiBundle';
+import { Alert } from '@/services/alert';
+import { colors, fontFamily, radius } from '@/theme/tokens';
+
+const CONNECT_ROUTE = '/(tabs)/connect' as unknown as Href;
+const SETTINGS_ROUTE = '/(tabs)/settings' as unknown as Href;
+
+const QUICK_VOICE_PINGS = [
+  { id: 'talk', label: 'Can we talk?', text: 'Can we talk for a minute?' },
+  { id: 'hear', label: 'Miss your voice', text: 'I miss your voice right now.' },
+  { id: 'free', label: 'Call when free', text: 'Call me whenever you are free.' },
+] as const;
+
+const emptyState: MutualLiveCheckinState = {
+  mine: defaultLiveCheckinPreferences,
+  partner: null,
+  mutualCamera: false,
+  mutualAudio: false,
+  mutualVoice: false,
+};
+
+export default function LiveScreen() {
+  const insets = useSafeAreaInsets();
+  const [cameraPermission, requestCameraPermission] = useCameraPermissions();
+
+  const [partnerId, setPartnerId] = useState<string | null>(null);
+  const [partnerName, setPartnerName] = useState<string>('your partner');
+  const [liveState, setLiveState] = useState<MutualLiveCheckinState>(emptyState);
+  const [facing, setFacing] = useState<'front' | 'back'>('front');
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+
+  const firstNamePartner = partnerName.trim().split(' ')[0] || 'your partner';
+
+  const refresh = useCallback(async () => {
+    try {
+      const cached = await readCachedAccount();
+      if (cached) {
+        setPartnerId(cached.partnerId);
+        setPartnerName(cached.partnerName ?? 'your partner');
+        const local = await loadMutualLiveCheckinState(cached.userId, cached.partnerId);
+        setLiveState(local);
+      }
+
+      if (!supabase) return;
+      const user = await resolveConnectedUser();
+      if (!user) return;
+      const pairing = await loadPairing(user.id).catch(() => null);
+      const pId = pairing
+        ? (pairing.pairing.user_one === user.id ? pairing.pairing.user_two : pairing.pairing.user_one)
+        : null;
+      setPartnerId(pId);
+      setPartnerName(pairing?.partner.display_name ?? 'your partner');
+      const state = await loadMutualLiveCheckinState(user.id, pId);
+      setLiveState(state);
+    } finally {
+      setRefreshing(false);
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      void refresh();
+      return () => {
+        // Release local camera preview immediately when leaving the tab.
+        setPreviewOpen(false);
+      };
+    }, [refresh]),
+  );
+
+  const handleTogglePreview = async () => {
+    tapHaptic();
+    if (previewOpen) {
+      setPreviewOpen(false);
+      return;
+    }
+    if (!cameraPermission?.granted) {
+      const result = await requestCameraPermission();
+      if (!result.granted) {
+        Alert.alert('Camera permission needed', 'Allow camera access to preview your front or back camera before checking in.');
+        return;
+      }
+    }
+    setPreviewOpen(true);
+  };
+
+  const handleStartCheckin = async (type: CallType) => {
+    if (!partnerId) {
+      router.push(CONNECT_ROUTE);
+      return;
+    }
+    const mineEnabled = type === 'video'
+      ? liveState.mine.live_camera_checkin_enabled
+      : liveState.mine.live_audio_checkin_enabled;
+    if (!mineEnabled) {
+      Alert.alert(
+        type === 'video' ? 'Enable camera check-in' : 'Enable audio check-in',
+        'Turn on this permission in Settings first. Both partners must opt in before starting live check-ins.',
+        [
+          { text: 'Not now', style: 'cancel' },
+          { text: 'Open Settings', onPress: () => router.push(SETTINGS_ROUTE) },
+        ],
+      );
+      return;
+    }
+    tapHaptic();
+    setBusyAction(type);
+    try {
+      setPreviewOpen(false);
+      const callId = await startCall(type);
+      successHaptic();
+      router.push(callHref(callId));
+    } catch (error) {
+      Alert.alert('Could not start check-in', error instanceof Error ? error.message : 'Please try again.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleQuickPing = async (id: string, text: string) => {
+    if (!partnerId) {
+      router.push(CONNECT_ROUTE);
+      return;
+    }
+    if (!liveState.mine.live_voice_drop_enabled) {
+      Alert.alert(
+        'Enable quick voice in Settings',
+        'Turn on Quick voice drop in Settings before sending voice check-in pings.',
+        [
+          { text: 'Not now', style: 'cancel' },
+          { text: 'Open Settings', onPress: () => router.push(SETTINGS_ROUTE) },
+        ],
+      );
+      return;
+    }
+    tapHaptic();
+    setBusyAction(id);
+    try {
+      await sendHeartbeat('custom', text);
+      successHaptic();
+      Alert.alert('Sent', `Let ${firstNamePartner} know you want to talk.`);
+    } catch (error) {
+      Alert.alert('Could not send', error instanceof Error ? error.message : 'Please try again.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const camStatus = liveState.mutualCamera
+    ? 'Mutual'
+    : liveState.mine.live_camera_checkin_enabled
+      ? 'Waiting on partner'
+      : 'Off in Settings';
+  const audioStatus = liveState.mutualAudio
+    ? 'Mutual'
+    : liveState.mine.live_audio_checkin_enabled
+      ? 'Waiting on partner'
+      : 'Off in Settings';
+  const voiceStatus = liveState.mutualVoice
+    ? 'Mutual'
+    : liveState.mine.live_voice_drop_enabled
+      ? 'Waiting on partner'
+      : 'Off in Settings';
+
+  return (
+    <View style={styles.root}>
+      <ModernRefreshScroll
+        style={styles.screen}
+        contentContainerStyle={[
+          styles.content,
+          {
+            paddingTop: Math.max(insets.top + 12, 22),
+            paddingBottom: Math.max(insets.bottom + 8, 14) + 84,
+          },
+        ]}
+        showsVerticalScrollIndicator={false}
+        refreshing={refreshing}
+        onRefresh={() => { setRefreshing(true); void refresh(); }}
+      >
+        {/* Minimal header with Settings shortcut */}
+        <View style={styles.header}>
+          <View style={styles.flex}>
+            <Text style={styles.title}>Live</Text>
+            <Text style={styles.subtitle}>Mutual check-ins & quick voice.</Text>
+          </View>
+          <ScalePressable
+            accessibilityRole="button"
+            accessibilityLabel="Open Settings"
+            onPress={() => { tapHaptic(); router.push(SETTINGS_ROUTE); }}
+            style={styles.settingsBtn}
+          >
+            <Ionicons name="settings-outline" size={19} color={colors.text} />
+          </ScalePressable>
+        </View>
+
+        {!partnerId ? (
+          <View style={styles.card}>
+            <View style={styles.iconCircle}>
+              <Ionicons name="radio-outline" size={20} color={colors.accent} />
+            </View>
+            <Text style={styles.cardTitle}>Pair first</Text>
+            <Text style={styles.bodyCenter}>
+              Live camera, audio, and quick voice check-ins unlock once you pair with your partner.
+            </Text>
+            <ScalePressable
+              accessibilityRole="button"
+              onPress={() => router.push(CONNECT_ROUTE)}
+              containerStyle={styles.fullWidth}
+              style={styles.primaryBtn}
+            >
+              <Text style={styles.primaryBtnText}>Go to Connect</Text>
+            </ScalePressable>
+          </View>
+        ) : (
+          <View style={styles.stack}>
+            {/* 1. Camera Check-in (Front / Back) */}
+            <View style={styles.card}>
+              <View style={styles.cardHead}>
+                <View style={styles.iconCircle}>
+                  <Ionicons name="videocam-outline" size={19} color={colors.accent} />
+                </View>
+                <View style={styles.flex}>
+                  <Text style={styles.cardTitle}>Camera check-in</Text>
+                  <Text style={styles.cardSub}>Front & back · visible live request</Text>
+                </View>
+                <StatusChip label={camStatus} active={liveState.mutualCamera} />
+              </View>
+
+              {previewOpen && cameraPermission?.granted ? (
+                <View style={styles.previewBox}>
+                  <CameraView style={StyleSheet.absoluteFill} facing={facing} />
+                  <View style={styles.previewTag}>
+                    <View style={styles.liveDot} />
+                    <Text style={styles.previewTagText}>{facing === 'front' ? 'Front' : 'Back'} preview</Text>
+                  </View>
+                </View>
+              ) : null}
+
+              <View style={styles.lensRow}>
+                <View style={styles.segmented}>
+                  <ScalePressable
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: facing === 'front' }}
+                    onPress={() => { tapHaptic(); setFacing('front'); }}
+                    containerStyle={styles.flex}
+                    style={[styles.segBtn, facing === 'front' && styles.segBtnActive]}
+                  >
+                    <Text style={[styles.segText, facing === 'front' && styles.segTextActive]}>Front</Text>
+                  </ScalePressable>
+                  <ScalePressable
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: facing === 'back' }}
+                    onPress={() => { tapHaptic(); setFacing('back'); }}
+                    containerStyle={styles.flex}
+                    style={[styles.segBtn, facing === 'back' && styles.segBtnActive]}
+                  >
+                    <Text style={[styles.segText, facing === 'back' && styles.segTextActive]}>Back</Text>
+                  </ScalePressable>
+                </View>
+
+                <ScalePressable
+                  accessibilityRole="button"
+                  onPress={() => void handleTogglePreview()}
+                  style={styles.previewBtn}
+                >
+                  <Ionicons name={previewOpen ? 'eye-off-outline' : 'eye-outline'} size={16} color={colors.text} />
+                  <Text style={styles.previewBtnText}>{previewOpen ? 'Hide' : 'Preview'}</Text>
+                </ScalePressable>
+              </View>
+
+              <ScalePressable
+                accessibilityRole="button"
+                disabled={busyAction !== null}
+                onPress={() => void handleStartCheckin('video')}
+                containerStyle={styles.fullWidth}
+                style={styles.primaryBtn}
+              >
+                <Ionicons name="videocam-outline" size={17} color={colors.accent} />
+                <Text style={styles.primaryBtnText}>
+                  {busyAction === 'video' ? 'Requesting…' : `Request video check-in`}
+                </Text>
+              </ScalePressable>
+            </View>
+
+            {/* 2. Audio Check-in */}
+            <View style={styles.card}>
+              <View style={styles.cardHead}>
+                <View style={styles.iconCircle}>
+                  <Ionicons name="mic-outline" size={19} color={colors.accent} />
+                </View>
+                <View style={styles.flex}>
+                  <Text style={styles.cardTitle}>Audio check-in</Text>
+                  <Text style={styles.cardSub}>Hear each other in a live accepted session</Text>
+                </View>
+                <StatusChip label={audioStatus} active={liveState.mutualAudio} />
+              </View>
+
+              <ScalePressable
+                accessibilityRole="button"
+                disabled={busyAction !== null}
+                onPress={() => void handleStartCheckin('audio')}
+                containerStyle={styles.fullWidth}
+                style={styles.neutralBtn}
+              >
+                <Ionicons name="call-outline" size={16} color={colors.text} />
+                <Text style={styles.neutralBtnText}>
+                  {busyAction === 'audio' ? 'Requesting…' : `Start audio check-in`}
+                </Text>
+              </ScalePressable>
+            </View>
+
+            {/* 3. Quick Voice Drop / Instant Speak Request */}
+            <View style={styles.card}>
+              <View style={styles.cardHead}>
+                <View style={styles.iconCircle}>
+                  <Ionicons name="volume-medium-outline" size={19} color={colors.accent} />
+                </View>
+                <View style={styles.flex}>
+                  <Text style={styles.cardTitle}>Quick voice</Text>
+                  <Text style={styles.cardSub}>Tap to ping {firstNamePartner} to talk right away</Text>
+                </View>
+                <StatusChip label={voiceStatus} active={liveState.mutualVoice} />
+              </View>
+
+              <View style={styles.pingRow}>
+                {QUICK_VOICE_PINGS.map((ping) => (
+                  <ScalePressable
+                    key={ping.id}
+                    accessibilityRole="button"
+                    disabled={busyAction !== null}
+                    onPress={() => void handleQuickPing(ping.id, ping.text)}
+                    containerStyle={styles.pingWrap}
+                    style={styles.pingPill}
+                  >
+                    <Text style={styles.pingText} numberOfLines={1}>
+                      {busyAction === ping.id ? 'Sending…' : ping.label}
+                    </Text>
+                  </ScalePressable>
+                ))}
+              </View>
+            </View>
+
+            {/* Consent & transparency footer */}
+            <View style={styles.privacyNote}>
+              <Ionicons name="shield-checkmark-outline" size={15} color={colors.textSubtle} />
+              <Text style={styles.privacyText}>
+                Both partners must enable these toggles in Settings. Active camera or mic sessions always show a visible indicator and stop immediately when ended.
+              </Text>
+            </View>
+          </View>
+        )}
+      </ModernRefreshScroll>
+    </View>
+  );
+}
+
+function StatusChip({ label, active }: { label: string; active: boolean }) {
+  return (
+    <View style={[styles.chip, active && styles.chipActive]}>
+      <Text style={[styles.chipText, active && styles.chipTextActive]} numberOfLines={1}>
+        {label}
+      </Text>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: colors.background },
+  screen: { flex: 1 },
+  content: { paddingHorizontal: 20, gap: 14 },
+  flex: { flex: 1, minWidth: 0 },
+  fullWidth: { alignSelf: 'stretch' },
+  stack: { gap: 14 },
+
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    marginBottom: 2,
+  },
+  title: {
+    fontFamily: fontFamily.bold,
+    color: colors.text,
+    fontSize: 28,
+    lineHeight: 34,
+    fontWeight: '700',
+    letterSpacing: -0.6,
+  },
+  subtitle: {
+    fontFamily: fontFamily.regular,
+    color: colors.textMuted,
+    fontSize: 13.5,
+    marginTop: 2,
+  },
+  settingsBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+
+  card: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.xl,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 18,
+    gap: 14,
+  },
+  cardHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  iconCircle: {
+    width: 40,
+    height: 40,
+    borderRadius: 13,
+    backgroundColor: colors.accentSoft,
+    borderWidth: 1,
+    borderColor: 'rgba(45, 212, 191, 0.24)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cardTitle: {
+    fontFamily: fontFamily.medium,
+    color: colors.text,
+    fontSize: 16,
+    fontWeight: '600',
+    letterSpacing: -0.2,
+  },
+  cardSub: {
+    fontFamily: fontFamily.regular,
+    color: colors.textSubtle,
+    fontSize: 12,
+    marginTop: 1,
+  },
+  bodyCenter: {
+    fontFamily: fontFamily.regular,
+    color: colors.textMuted,
+    fontSize: 13.5,
+    lineHeight: 19.5,
+    textAlign: 'center',
+  },
+
+  chip: {
+    height: 24,
+    paddingHorizontal: 9,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255, 255, 255, 0.05)',
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    maxWidth: 112,
+    overflow: 'hidden',
+  },
+  chipActive: {
+    backgroundColor: colors.accentSoft,
+    borderColor: 'rgba(45, 212, 191, 0.30)',
+  },
+  chipText: {
+    fontFamily: fontFamily.medium,
+    color: colors.textSubtle,
+    fontSize: 10,
+    fontWeight: '500',
+  },
+  chipTextActive: {
+    color: colors.accent,
+  },
+
+  previewBox: {
+    height: 196,
+    borderRadius: 18,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    backgroundColor: colors.backgroundDeep,
+  },
+  previewTag: {
+    position: 'absolute',
+    top: 10,
+    left: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 12,
+    backgroundColor: 'rgba(9, 16, 15, 0.80)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.14)',
+  },
+  liveDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.accent },
+  previewTagText: { fontFamily: fontFamily.medium, color: colors.text, fontSize: 11 },
+
+  lensRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  segmented: {
+    flex: 1,
+    flexDirection: 'row',
+    backgroundColor: 'rgba(255, 255, 255, 0.04)',
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: 14,
+    padding: 3,
+    gap: 3,
+  },
+  segBtn: {
+    height: 36,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  segBtnActive: {
+    backgroundColor: 'rgba(45, 212, 191, 0.15)',
+  },
+  segText: {
+    fontFamily: fontFamily.medium,
+    color: colors.textMuted,
+    fontSize: 13,
+    fontWeight: '500',
+  },
+  segTextActive: {
+    color: colors.accent,
+    fontWeight: '600',
+  },
+  previewBtn: {
+    height: 44,
+    paddingHorizontal: 14,
+    borderRadius: 14,
+    backgroundColor: 'rgba(255, 255, 255, 0.05)',
+    borderWidth: 1,
+    borderColor: colors.border,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    overflow: 'hidden',
+  },
+  previewBtnText: {
+    fontFamily: fontFamily.medium,
+    color: colors.text,
+    fontSize: 13,
+    fontWeight: '500',
+  },
+
+  primaryBtn: {
+    width: '100%',
+    height: 48,
+    borderRadius: 14,
+    backgroundColor: 'rgba(45, 212, 191, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(45, 212, 191, 0.36)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingHorizontal: 16,
+    overflow: 'hidden',
+  },
+  primaryBtnText: {
+    fontFamily: fontFamily.medium,
+    color: colors.accent,
+    fontSize: 14.5,
+    fontWeight: '600',
+    textAlign: 'center',
+    includeFontPadding: false,
+  },
+  neutralBtn: {
+    width: '100%',
+    height: 48,
+    borderRadius: 14,
+    backgroundColor: 'rgba(255, 255, 255, 0.05)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.11)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingHorizontal: 16,
+    overflow: 'hidden',
+  },
+  neutralBtnText: {
+    fontFamily: fontFamily.medium,
+    color: colors.text,
+    fontSize: 14.5,
+    fontWeight: '500',
+    textAlign: 'center',
+    includeFontPadding: false,
+  },
+
+  pingRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  pingWrap: { flexGrow: 1 },
+  pingPill: {
+    height: 40,
+    paddingHorizontal: 14,
+    borderRadius: 20,
+    backgroundColor: 'rgba(255, 255, 255, 0.04)',
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  pingText: {
+    fontFamily: fontFamily.medium,
+    color: '#DCE6E2',
+    fontSize: 12.5,
+    fontWeight: '500',
+  },
+
+  privacyNote: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 9,
+    paddingHorizontal: 6,
+    paddingTop: 2,
+  },
+  privacyText: {
+    fontFamily: fontFamily.regular,
+    flex: 1,
+    color: colors.textSubtle,
+    fontSize: 12,
+    lineHeight: 17.5,
+  },
+});

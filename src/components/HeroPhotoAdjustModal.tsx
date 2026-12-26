@@ -1,0 +1,431 @@
+import { useEffect, useRef, useState } from 'react';
+import { Image, Modal, PanResponder, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
+import { Ionicons } from '@expo/vector-icons';
+import { tapHaptic } from '@/services/haptics';
+import { colors, fontFamily, radius } from '@/theme/tokens';
+
+export type HeroPhotoAdjust = {
+  /** Zoom multiplier >= 1.0 (1.0 = exact cover fit). */
+  zoom: number;
+  /** Normalized horizontal pan in [-1, 1] across extra cover overflow. */
+  panX: number;
+  /** Normalized vertical pan in [0, 1] where 0 = top-aligned, 0.5 = centered, 1 = bottom. */
+  panY: number;
+};
+
+export const DEFAULT_HERO_ADJUST: HeroPhotoAdjust = {
+  zoom: 1,
+  panX: 0,
+  panY: 0,
+};
+
+export function computeHeroImageStyle(
+  photoNat: { w: number; h: number } | null,
+  box: { w: number; h: number },
+  adjust: HeroPhotoAdjust,
+) {
+  if (!photoNat || !photoNat.w || !photoNat.h || !box.w || !box.h) {
+    return {
+      position: 'absolute' as const,
+      top: 0,
+      left: 0,
+      width: '100%' as const,
+      height: '100%' as const,
+    };
+  }
+  const baseScale = Math.max(box.w / photoNat.w, box.h / photoNat.h);
+  const scale = baseScale * Math.max(1, Math.min(2.6, adjust.zoom));
+  const dispW = photoNat.w * scale;
+  const dispH = photoNat.h * scale;
+
+  const extraX = Math.max(0, dispW - box.w);
+  const extraY = Math.max(0, dispH - box.h);
+
+  const clampedPanX = Math.max(-1, Math.min(1, adjust.panX));
+  const clampedPanY = Math.max(0, Math.min(1, adjust.panY));
+
+  const left = -extraX / 2 + clampedPanX * (extraX / 2);
+  const top = -extraY * clampedPanY;
+
+  return {
+    position: 'absolute' as const,
+    top,
+    left,
+    width: dispW,
+    height: dispH,
+  };
+}
+
+function touchDist(touches: readonly { pageX: number; pageY: number }[]): number {
+  if (touches.length < 2) return 0;
+  return Math.hypot(touches[0].pageX - touches[1].pageX, touches[0].pageY - touches[1].pageY);
+}
+
+type Props = {
+  visible: boolean;
+  uri: string;
+  initialAdjust: HeroPhotoAdjust;
+  previewHeight: number;
+  greetingText: string;
+  firstName: string;
+  onClose: () => void;
+  onSave: (next: HeroPhotoAdjust) => void;
+};
+
+export function HeroPhotoAdjustModal({
+  visible,
+  uri,
+  initialAdjust,
+  previewHeight,
+  greetingText,
+  firstName,
+  onClose,
+  onSave,
+}: Props) {
+  const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
+  const [adjust, setAdjust] = useState<HeroPhotoAdjust>(initialAdjust);
+  const [photoNat, setPhotoNat] = useState<{ w: number; h: number } | null>(null);
+
+  const previewW = width;
+  const previewH = Math.max(280, Math.min(previewHeight, 400));
+
+  const adjustRef = useRef(adjust);
+  const photoNatRef = useRef(photoNat);
+  const dragStartRef = useRef<{ panX: number; panY: number; zoom: number } | null>(null);
+  const pinchStartRef = useRef<{ dist: number; zoom: number } | null>(null);
+
+  adjustRef.current = adjust;
+  photoNatRef.current = photoNat;
+
+  useEffect(() => {
+    if (visible) setAdjust(initialAdjust);
+  }, [visible, initialAdjust]);
+
+  const panResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: () => true,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderGrant: (evt) => {
+        const cur = adjustRef.current;
+        dragStartRef.current = { panX: cur.panX, panY: cur.panY, zoom: cur.zoom };
+        if (evt.nativeEvent.touches.length >= 2) {
+          pinchStartRef.current = { dist: touchDist(evt.nativeEvent.touches), zoom: cur.zoom };
+        } else {
+          pinchStartRef.current = null;
+        }
+      },
+      onPanResponderMove: (evt, gs) => {
+        const touches = evt.nativeEvent.touches;
+        const nat = photoNatRef.current;
+        const start = dragStartRef.current;
+        if (!start) return;
+
+        if (touches.length >= 2) {
+          const d = touchDist(touches);
+          if (!pinchStartRef.current || pinchStartRef.current.dist <= 0) {
+            pinchStartRef.current = { dist: d, zoom: adjustRef.current.zoom };
+            return;
+          }
+          const nextZoom = Math.max(1, Math.min(2.6, pinchStartRef.current.zoom * (d / pinchStartRef.current.dist)));
+          setAdjust((prev) => ({ ...prev, zoom: nextZoom }));
+          return;
+        }
+
+        const cur = adjustRef.current;
+        const baseScale = nat ? Math.max(previewW / nat.w, previewH / nat.h) : 1;
+        const dispW = nat ? nat.w * baseScale * cur.zoom : previewW;
+        const dispH = nat ? nat.h * baseScale * cur.zoom : previewH;
+        const extraX = Math.max(1, dispW - previewW);
+        const extraY = Math.max(1, dispH - previewH);
+
+        const nextPanX = extraX > 1
+          ? Math.max(-1, Math.min(1, start.panX + (gs.dx / (extraX / 2))))
+          : 0;
+        const nextPanY = extraY > 1
+          ? Math.max(0, Math.min(1, start.panY - (gs.dy / extraY)))
+          : 0;
+
+        setAdjust((prev) => ({ ...prev, panX: nextPanX, panY: nextPanY }));
+      },
+      onPanResponderRelease: () => {
+        dragStartRef.current = null;
+        pinchStartRef.current = null;
+      },
+      onPanResponderTerminate: () => {
+        dragStartRef.current = null;
+        pinchStartRef.current = null;
+      },
+    }),
+  ).current;
+
+  const imgStyle = computeHeroImageStyle(photoNat, { w: previewW, h: previewH }, adjust);
+
+  const nudgeZoom = (delta: number) => {
+    tapHaptic();
+    setAdjust((prev) => ({
+      ...prev,
+      zoom: Math.max(1, Math.min(2.6, Number((prev.zoom + delta).toFixed(2)))),
+    }));
+  };
+
+  return (
+    <Modal visible={visible} animationType="fade" statusBarTranslucent onRequestClose={onClose}>
+      <View style={[styles.root, { paddingTop: Math.max(insets.top + 10, 20), paddingBottom: Math.max(insets.bottom + 20, 28) }]}>
+        {/* Top bar */}
+        <View style={styles.header}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Cancel adjustment"
+            onPress={onClose}
+            style={styles.headerBtn}
+          >
+            <Text style={styles.cancelText}>Cancel</Text>
+          </Pressable>
+          <Text style={styles.title}>Adjust photo</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Save photo position"
+            onPress={() => { tapHaptic(); onSave(adjust); onClose(); }}
+            style={[styles.headerBtn, styles.saveBtn]}
+          >
+            <Text style={styles.saveText}>Save</Text>
+          </Pressable>
+        </View>
+
+        <Text style={styles.hint}>Drag to reposition · pinch or use − / + to zoom</Text>
+
+        {/* Live 1:1 Home greeting frame preview */}
+        <View style={styles.previewWrap}>
+          <View style={[styles.frame, { width: previewW, height: previewH }]} {...panResponder.panHandlers}>
+            <Image
+              source={{ uri }}
+              style={imgStyle}
+              resizeMode="cover"
+              onLoad={(e) => {
+                const src = e.nativeEvent.source;
+                if (src?.width && src?.height) setPhotoNat({ w: src.width, h: src.height });
+              }}
+            />
+            <Svg style={StyleSheet.absoluteFill} width="100%" height="100%" pointerEvents="none">
+              <Defs>
+                <LinearGradient id="adjLeft" x1="0%" y1="50%" x2="72%" y2="50%">
+                  <Stop offset="0%" stopColor="#09100F" stopOpacity="0.92" />
+                  <Stop offset="40%" stopColor="#09100F" stopOpacity="0.62" />
+                  <Stop offset="76%" stopColor="#09100F" stopOpacity="0.14" />
+                  <Stop offset="100%" stopColor="#09100F" stopOpacity="0" />
+                </LinearGradient>
+                <LinearGradient id="adjTop" x1="50%" y1="0%" x2="50%" y2="30%">
+                  <Stop offset="0%" stopColor="#09100F" stopOpacity="0.58" />
+                  <Stop offset="100%" stopColor="#09100F" stopOpacity="0" />
+                </LinearGradient>
+                <LinearGradient id="adjBottom" x1="50%" y1="56%" x2="50%" y2="100%">
+                  <Stop offset="0%" stopColor="#09100F" stopOpacity="0" />
+                  <Stop offset="68%" stopColor="#09100F" stopOpacity="0.72" />
+                  <Stop offset="100%" stopColor="#09100F" stopOpacity="1" />
+                </LinearGradient>
+              </Defs>
+              <Rect x="0" y="0" width="100%" height="100%" fill="url(#adjLeft)" />
+              <Rect x="0" y="0" width="100%" height="100%" fill="url(#adjTop)" />
+              <Rect x="0" y="0" width="100%" height="100%" fill="url(#adjBottom)" />
+            </Svg>
+
+            {/* Subtle greeting guide so user frames face perfectly */}
+            <View style={styles.guideOverlay} pointerEvents="none">
+              <Text style={styles.guideGreet}>{greetingText},</Text>
+              <Text style={styles.guideName}>{firstName}</Text>
+            </View>
+          </View>
+        </View>
+
+        {/* Controls */}
+        <View style={styles.controls}>
+          <View style={styles.presetRow}>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => { tapHaptic(); setAdjust((p) => ({ ...p, panY: 0, panX: 0 })); }}
+              style={[styles.presetPill, adjust.panY < 0.08 && styles.presetPillActive]}
+            >
+              <Text style={[styles.presetText, adjust.panY < 0.08 && styles.presetTextActive]}>Top</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => { tapHaptic(); setAdjust((p) => ({ ...p, panY: 0.5, panX: 0 })); }}
+              style={[styles.presetPill, Math.abs(adjust.panY - 0.5) < 0.08 && styles.presetPillActive]}
+            >
+              <Text style={[styles.presetText, Math.abs(adjust.panY - 0.5) < 0.08 && styles.presetTextActive]}>Center</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => { tapHaptic(); setAdjust(DEFAULT_HERO_ADJUST); }}
+              style={styles.presetPill}
+            >
+              <Text style={styles.presetText}>Reset</Text>
+            </Pressable>
+          </View>
+
+          <View style={styles.zoomRow}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Zoom out"
+              disabled={adjust.zoom <= 1}
+              onPress={() => nudgeZoom(-0.15)}
+              style={[styles.zoomBtn, adjust.zoom <= 1 && styles.zoomDisabled]}
+            >
+              <Ionicons name="remove" size={18} color={colors.text} />
+            </Pressable>
+            <View style={styles.zoomTrackWrap}>
+              <View style={styles.zoomTrack}>
+                <View style={[styles.zoomFill, { width: `${((adjust.zoom - 1) / 1.6) * 100}%` }]} />
+              </View>
+              <Text style={styles.zoomVal}>{adjust.zoom.toFixed(1)}×</Text>
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Zoom in"
+              disabled={adjust.zoom >= 2.6}
+              onPress={() => nudgeZoom(0.15)}
+              style={[styles.zoomBtn, adjust.zoom >= 2.6 && styles.zoomDisabled]}
+            >
+              <Ionicons name="add" size={18} color={colors.text} />
+            </Pressable>
+          </View>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+    backgroundColor: colors.background,
+    justifyContent: 'space-between',
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 20,
+    gap: 12,
+  },
+  headerBtn: {
+    minWidth: 68,
+    height: 40,
+    paddingHorizontal: 14,
+    borderRadius: 20,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  saveBtn: {
+    backgroundColor: 'rgba(45, 212, 191, 0.14)',
+    borderColor: 'rgba(45, 212, 191, 0.36)',
+  },
+  cancelText: { fontFamily: fontFamily.medium, color: colors.textMuted, fontSize: 13.5, fontWeight: '500' },
+  saveText: { fontFamily: fontFamily.medium, color: colors.accent, fontSize: 13.5, fontWeight: '600' },
+  title: { fontFamily: fontFamily.medium, color: colors.text, fontSize: 16.5, fontWeight: '600' },
+  hint: {
+    fontFamily: fontFamily.regular,
+    color: colors.textSubtle,
+    fontSize: 12.5,
+    textAlign: 'center',
+    marginTop: 6,
+  },
+
+  previewWrap: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  frame: {
+    overflow: 'hidden',
+    backgroundColor: colors.surface,
+    borderTopWidth: 1,
+    borderBottomWidth: 1,
+    borderColor: 'rgba(45, 212, 191, 0.28)',
+    position: 'relative',
+  },
+  guideOverlay: {
+    position: 'absolute',
+    left: 20,
+    bottom: 34,
+    opacity: 0.72,
+  },
+  guideGreet: { fontFamily: fontFamily.regular, color: '#B7C9C4', fontSize: 14 },
+  guideName: { fontFamily: fontFamily.bold, color: colors.text, fontSize: 22, fontWeight: '700', letterSpacing: -0.4 },
+
+  controls: {
+    paddingHorizontal: 20,
+    gap: 16,
+  },
+  presetRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 10,
+  },
+  presetPill: {
+    height: 36,
+    paddingHorizontal: 18,
+    borderRadius: 18,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  presetPillActive: {
+    backgroundColor: colors.accentSoft,
+    borderColor: 'rgba(45, 212, 191, 0.34)',
+  },
+  presetText: { fontFamily: fontFamily.medium, color: colors.textMuted, fontSize: 13, fontWeight: '500' },
+  presetTextActive: { color: colors.accent, fontWeight: '600' },
+
+  zoomRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+  },
+  zoomBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  zoomDisabled: { opacity: 0.35 },
+  zoomTrackWrap: {
+    flex: 1,
+    alignItems: 'center',
+    gap: 6,
+  },
+  zoomTrack: {
+    width: '100%',
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: 'rgba(255, 255, 255, 0.10)',
+    overflow: 'hidden',
+  },
+  zoomFill: {
+    height: '100%',
+    backgroundColor: colors.accent,
+    borderRadius: 2,
+  },
+  zoomVal: {
+    fontFamily: fontFamily.medium,
+    color: colors.textMuted,
+    fontSize: 12,
+  },
+});

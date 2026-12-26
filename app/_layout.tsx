@@ -1,27 +1,114 @@
-import { useEffect } from 'react';
-import { AppState } from 'react-native';
+import { useEffect, useState } from 'react';
+import { AppState, View } from 'react-native';
 import { router, Stack } from 'expo-router';
+import { answerCall, callHref, declineCall } from '@/services/calls';
+import { acknowledgeEmergency } from '@/services/emergency';
+import { NOTIFICATION_ACTIONS, setupNotificationPresentation } from '@/services/notifications';
+import { sendHeartbeat } from '@/services/pairing';
 import { StatusBar } from 'expo-status-bar';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 import * as Updates from 'expo-updates';
+import * as Notifications from 'expo-notifications';
+import '@/services/backgroundLocation';
 import { colors } from '@/theme/tokens';
 import { AppAlertHost } from '@/components/AppAlertHost';
+import { EmergencyCallAlert } from '@/components/EmergencyCallAlert';
+import { IncomingCallBanner } from '@/components/IncomingCallBanner';
+import { NearUsPreloader } from '@/components/ui/NearUsPreloader';
+import { isBootReady, markBootReady, subscribeBootReady } from '@/services/bootState';
 import { Alert } from '@/services/alert';
-import * as Notifications from 'expo-notifications';
 
 Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowAlert: true,
-    shouldPlaySound: true,
-    shouldSetBadge: false,
-  }),
+  handleNotification: async (notification) => {
+    const kind = notification.request.content.data?.kind;
+    const isEmergency = kind === 'emergency';
+    return {
+      shouldShowAlert: true,
+      shouldPlaySound: true,
+      shouldSetBadge: isEmergency,
+      priority: isEmergency
+        ? Notifications.AndroidNotificationPriority.MAX
+        : Notifications.AndroidNotificationPriority.HIGH,
+    };
+  },
 });
 
+async function handleNotificationResponse(response: Notifications.NotificationResponse | null) {
+  if (!response) return;
+  const actionId = response.actionIdentifier;
+  const data = response.notification.request.content.data;
+  const kind = typeof data?.kind === 'string' ? data.kind : undefined;
+  const callId = typeof data?.call_id === 'string' ? data.call_id : undefined;
+  const sessionId = typeof data?.session_id === 'string' ? data.session_id : undefined;
+
+  // Quick interactive actions directly from the notification shade
+  if (actionId === NOTIFICATION_ACTIONS.sendHug) {
+    await sendHeartbeat('hug').catch(() => undefined);
+    return;
+  }
+  if (actionId === NOTIFICATION_ACTIONS.replyMiss) {
+    await sendHeartbeat('missing_you').catch(() => undefined);
+    return;
+  }
+  if (actionId === NOTIFICATION_ACTIONS.sendHeart) {
+    await sendHeartbeat('thinking_of_you').catch(() => undefined);
+    return;
+  }
+  if (actionId === NOTIFICATION_ACTIONS.replyInline) {
+    const text = response.userText?.trim();
+    if (text) await sendHeartbeat('custom', text.slice(0, 240)).catch(() => undefined);
+    return;
+  }
+  if (actionId === NOTIFICATION_ACTIONS.declineCall && callId) {
+    await declineCall(callId).catch(() => undefined);
+    return;
+  }
+  if (actionId === NOTIFICATION_ACTIONS.answerCall && callId) {
+    await answerCall(callId).catch(() => undefined);
+    router.push(callHref(callId));
+    return;
+  }
+  if (actionId === NOTIFICATION_ACTIONS.ackEmergency) {
+    if (sessionId) await acknowledgeEmergency(sessionId).catch(() => undefined);
+    router.push('/emergency');
+    return;
+  }
+  if (actionId === NOTIFICATION_ACTIONS.callPartner || actionId === NOTIFICATION_ACTIONS.openSos) {
+    router.push('/emergency');
+    return;
+  }
+
+  // Default tap routing
+  if (kind === 'emergency') router.push('/emergency');
+  else if (kind === 'call' && callId) router.push(callHref(callId));
+  else if (kind === 'heartbeat') router.push('/(tabs)');
+}
+
 export default function RootLayout() {
+  const [bootReady, setBootReady] = useState(() => isBootReady());
+  const [showPreloader, setShowPreloader] = useState(() => !isBootReady());
+
   useEffect(() => {
+    const unsub = subscribeBootReady((ready) => {
+      if (ready) setBootReady(true);
+    });
+    // Safety cap so deep links or offline cold starts never stall on the preloader.
+    const fallbackTimer = setTimeout(() => markBootReady(), 2400);
+    return () => {
+      unsub();
+      clearTimeout(fallbackTimer);
+    };
+  }, []);
+
+  useEffect(() => {
+    void setupNotificationPresentation().catch(() => undefined);
+    void Notifications.getLastNotificationResponseAsync()
+      .then((response) => {
+        if (response) void handleNotificationResponse(response);
+      })
+      .catch(() => undefined);
     const subscription = Notifications.addNotificationResponseReceivedListener((response: Notifications.NotificationResponse) => {
-      const kind = response.notification.request.content.data?.kind;
-      if (kind === 'emergency') router.push('/emergency');
-      else if (kind === 'heartbeat') router.push('/(tabs)');
+      void handleNotificationResponse(response);
     });
     return () => subscription.remove();
   }, []);
@@ -57,17 +144,39 @@ export default function RootLayout() {
   }, []);
 
   return (
-    <>
-      <StatusBar style="light" />
-      <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: colors.background }, animation: 'fade_from_bottom', animationDuration: 220 }}>
-        <Stack.Screen name="index" />
-        <Stack.Screen name="(auth)" />
-        <Stack.Screen name="(tabs)" />
-        <Stack.Screen name="join" />
-        <Stack.Screen name="widget-heartbeat" options={{ presentation: 'modal' }} />
-        <Stack.Screen name="emergency/index" options={{ presentation: 'modal' }} />
-      </Stack>
-      <AppAlertHost />
-    </>
+    <SafeAreaProvider style={{ flex: 1, backgroundColor: colors.background }}>
+      <View style={{ flex: 1, backgroundColor: colors.background }}>
+        <StatusBar style="light" />
+        <Stack
+          screenOptions={{
+            headerShown: false,
+            contentStyle: { backgroundColor: colors.background },
+            animation: 'fade',
+            animationDuration: 190,
+            navigationBarColor: colors.background,
+          }}
+        >
+          <Stack.Screen name="index" />
+          <Stack.Screen name="(auth)" />
+          <Stack.Screen name="(tabs)" />
+          <Stack.Screen name="meetup" options={{ animation: 'fade', contentStyle: { backgroundColor: colors.background } }} />
+          <Stack.Screen name="notifications" options={{ animation: 'fade', contentStyle: { backgroundColor: colors.background } }} />
+          <Stack.Screen name="join" options={{ animation: 'fade' }} />
+          <Stack.Screen name="widget-heartbeat" options={{ presentation: 'modal', animation: 'fade' }} />
+          <Stack.Screen name="emergency/index" options={{ presentation: 'modal', animation: 'fade' }} />
+          <Stack.Screen name="call/[id]" options={{ presentation: 'fullScreenModal', animation: 'fade' }} />
+        </Stack>
+        <IncomingCallBanner />
+        <EmergencyCallAlert />
+        <AppAlertHost />
+        {showPreloader ? (
+          <NearUsPreloader
+            ready={bootReady}
+            minDurationMs={700}
+            onHidden={() => setShowPreloader(false)}
+          />
+        ) : null}
+      </View>
+    </SafeAreaProvider>
   );
 }

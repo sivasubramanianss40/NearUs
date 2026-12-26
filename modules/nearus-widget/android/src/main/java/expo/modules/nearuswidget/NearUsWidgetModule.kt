@@ -1,14 +1,77 @@
 package expo.modules.nearuswidget
 
+import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.media.RingtoneManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.glance.appwidget.updateAll
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
 class NearUsWidgetModule : Module() {
+  private var alarmPlayer: MediaPlayer? = null
+
+  private suspend fun refreshAll(context: Context) {
+    NearUsGlanceWidget().updateAll(context)
+    NearUsOrbitWidget().updateAll(context)
+    NearUsEmergencyWidget().updateAll(context)
+    NearUsLastMetWidget().updateAll(context)
+    NearUsQuickWidget().updateAll(context)
+  }
+
+  private fun stopAlarmLocked() {
+    try {
+      alarmPlayer?.stop()
+    } catch (_: Throwable) {}
+    try {
+      alarmPlayer?.release()
+    } catch (_: Throwable) {}
+    alarmPlayer = null
+  }
+
+  private fun startAlarm(context: Context) {
+    synchronized(this) {
+      stopAlarmLocked()
+      val attrs = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_ALARM)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+        .build()
+
+      val rawId = context.resources.getIdentifier("nearus_emergency", "raw", context.packageName)
+      val uri: Uri = if (rawId != 0) {
+        Uri.parse("android.resource://${context.packageName}/$rawId")
+      } else {
+        RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+          ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+      }
+
+      try {
+        val player = MediaPlayer().apply {
+          setAudioAttributes(attrs)
+          setDataSource(context, uri)
+          isLooping = true
+          prepare()
+          start()
+        }
+        alarmPlayer = player
+      } catch (_: Throwable) {
+        stopAlarmLocked()
+      }
+    }
+  }
+
   override fun definition() = ModuleDefinition {
     Name("NearUsWidget")
+
+    OnDestroy {
+      synchronized(this) { stopAlarmLocked() }
+    }
 
     AsyncFunction("update") Coroutine { partnerName: String?, lastTouch: String?, showDetails: Boolean ->
       val context = appContext.reactContext?.applicationContext ?: return@Coroutine
@@ -18,14 +81,108 @@ class NearUsWidgetModule : Module() {
         .putString(NearUsGlanceWidget.LAST_TOUCH, lastTouch.orEmpty())
         .putBoolean(NearUsGlanceWidget.SHOW_DETAILS, showDetails)
         .apply()
-      NearUsGlanceWidget().updateAll(context)
+      refreshAll(context)
+    }
+
+    AsyncFunction("updateOrbit") Coroutine { distanceText: String?, updatedText: String?, togetherText: String?, showDetails: Boolean ->
+      val context = appContext.reactContext?.applicationContext ?: return@Coroutine
+      val preferences = context.getSharedPreferences(NearUsGlanceWidget.PREFERENCES, Context.MODE_PRIVATE)
+      preferences.edit()
+        .putString(NearUsGlanceWidget.ORBIT_DISTANCE, distanceText.orEmpty())
+        .putString(NearUsGlanceWidget.ORBIT_UPDATED, updatedText.orEmpty())
+        .putString(NearUsGlanceWidget.TOGETHER_TEXT, togetherText.orEmpty())
+        .putBoolean(NearUsGlanceWidget.SHOW_DETAILS, showDetails)
+        .apply()
+      NearUsOrbitWidget().updateAll(context)
+    }
+
+    AsyncFunction("updateLastMet") Coroutine { label: String?, meetCountText: String?, currentlyTogether: Boolean, showDetails: Boolean ->
+      val context = appContext.reactContext?.applicationContext ?: return@Coroutine
+      val preferences = context.getSharedPreferences(NearUsGlanceWidget.PREFERENCES, Context.MODE_PRIVATE)
+      preferences.edit()
+        .putString(NearUsGlanceWidget.LAST_MET_LABEL, label.orEmpty())
+        .putString(NearUsGlanceWidget.MEET_COUNT_TEXT, meetCountText.orEmpty())
+        .putBoolean(NearUsGlanceWidget.CURRENTLY_TOGETHER, currentlyTogether)
+        .putBoolean(NearUsGlanceWidget.SHOW_DETAILS, showDetails)
+        .apply()
+      NearUsLastMetWidget().updateAll(context)
+    }
+
+    AsyncFunction("updateEmergency") Coroutine { statusText: String? ->
+      val context = appContext.reactContext?.applicationContext ?: return@Coroutine
+      context.getSharedPreferences(NearUsGlanceWidget.PREFERENCES, Context.MODE_PRIVATE)
+        .edit()
+        .putString(NearUsGlanceWidget.EMERGENCY_STATUS, statusText.orEmpty())
+        .apply()
+      NearUsEmergencyWidget().updateAll(context)
     }
 
     AsyncFunction("setShowDetails") Coroutine { showDetails: Boolean ->
       val context = appContext.reactContext?.applicationContext ?: return@Coroutine
       context.getSharedPreferences(NearUsGlanceWidget.PREFERENCES, Context.MODE_PRIVATE)
         .edit().putBoolean(NearUsGlanceWidget.SHOW_DETAILS, showDetails).apply()
-      NearUsGlanceWidget().updateAll(context)
+      refreshAll(context)
+    }
+
+    AsyncFunction("clear") Coroutine {
+      val context = appContext.reactContext?.applicationContext ?: return@Coroutine
+      context.getSharedPreferences(NearUsGlanceWidget.PREFERENCES, Context.MODE_PRIVATE)
+        .edit()
+        .remove(NearUsGlanceWidget.PARTNER_NAME)
+        .remove(NearUsGlanceWidget.LAST_TOUCH)
+        .remove(NearUsGlanceWidget.ORBIT_DISTANCE)
+        .remove(NearUsGlanceWidget.ORBIT_UPDATED)
+        .remove(NearUsGlanceWidget.TOGETHER_TEXT)
+        .remove(NearUsGlanceWidget.LAST_MET_LABEL)
+        .remove(NearUsGlanceWidget.MEET_COUNT_TEXT)
+        .remove(NearUsGlanceWidget.CURRENTLY_TOGETHER)
+        .remove(NearUsGlanceWidget.EMERGENCY_STATUS)
+        .putBoolean(NearUsGlanceWidget.SHOW_DETAILS, false)
+        .apply()
+      refreshAll(context)
+    }
+
+    AsyncFunction("playEmergencyAlarm") Coroutine {
+      val context = appContext.reactContext?.applicationContext ?: return@Coroutine
+      startAlarm(context)
+    }
+
+    AsyncFunction("stopEmergencyAlarm") Coroutine {
+      synchronized(this) { stopAlarmLocked() }
+    }
+
+    AsyncFunction("isDndBypassGranted") {
+      val context = appContext.reactContext?.applicationContext ?: return@AsyncFunction false
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return@AsyncFunction true
+      val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return@AsyncFunction false
+      nm.isNotificationPolicyAccessGranted
+    }
+
+    AsyncFunction("openEmergencyAlertSettings") {
+      val context = appContext.reactContext?.applicationContext ?: return@AsyncFunction
+      val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+          putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+          putExtra(Settings.EXTRA_CHANNEL_ID, "emergency")
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+      } else {
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+          data = Uri.parse("package:${context.packageName}")
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+      }
+      context.startActivity(intent)
+    }
+
+    AsyncFunction("openDndPolicySettings") {
+      val context = appContext.reactContext?.applicationContext ?: return@AsyncFunction
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        val intent = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).apply {
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+      }
     }
   }
 }

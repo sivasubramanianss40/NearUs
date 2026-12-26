@@ -1,67 +1,160 @@
-import { useCallback, useState } from 'react';
-import { ActivityIndicator, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from 'react-native';
-import { useFocusEffect } from 'expo-router';
-import { router } from 'expo-router';
+import { useCallback, useRef, useState } from 'react';
+import { Platform, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { router, useFocusEffect } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import * as SecureStore from 'expo-secure-store';
+import { Ionicons } from '@expo/vector-icons';
 import { supabase } from '@/services/supabase';
-import { colors, radius, spacing } from '@/theme/tokens';
-import { getWidgetDetailsEnabled, setWidgetDetailsEnabled } from '@/services/widget';
+import { colors, fontFamily } from '@/theme/tokens';
+import { clearNearUsWidget, getWidgetDetailsEnabled, setWidgetDetailsEnabled } from '@/services/widget';
+import {
+  defaultLiveCheckinPreferences,
+  loadMyLiveCheckinPreferences,
+  saveMyLiveCheckinPreferences,
+  type LiveCheckinPreferences,
+} from '@/services/liveCheckin';
+import { clearLocalDeviceSession } from '@/services/notifications';
+import { EmergencySetupModal } from '@/components/EmergencySetupModal';
+import { stopBackgroundLocationUpdates } from '@/services/backgroundLocation';
+import {
+  formatSecurityEvent,
+  loadPairingHistory,
+  loadSecurityEvents,
+  logSecurityEvent,
+  type PairingHistoryRow,
+  type SecurityEvent,
+} from '@/services/security';
+import { successHaptic, tapHaptic } from '@/services/haptics';
+import { findNextPriority, isValidPhoneNumber, isValidTime24h } from '@/utils/format';
+import { clearCachedAccount, resolveConnectedUser } from '@/services/sessionCache';
+import {
+  FocusInput,
+  ModernRefreshScroll,
+  ScalePressable,
+  SettingsSkeleton,
+  StatusPill,
+} from '@/components/ui/UiBundle';
 import { Alert } from '@/services/alert';
 
-type Preferences = { heartbeat_enabled: boolean; emergency_enabled: boolean; quiet_hours_enabled: boolean; quiet_hours_start: string | null; quiet_hours_end: string | null; timezone: string };
+type Preferences = {
+  heartbeat_enabled: boolean;
+  emergency_enabled: boolean;
+  quiet_hours_enabled: boolean;
+  quiet_hours_start: string | null;
+  quiet_hours_end: string | null;
+  timezone: string;
+};
 type Contact = { id: string; contact_name: string; contact_phone: string; priority: number };
 type Device = { id: string; device_label: string; last_seen_at: string; revoked_at: string | null };
-const defaults: Preferences = { heartbeat_enabled: true, emergency_enabled: true, quiet_hours_enabled: false, quiet_hours_start: '22:00', quiet_hours_end: '07:00', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' };
+
+const DEVICE_SESSION_ID = 'nearus.device-session-id';
+const MAX_CONTACTS = 10;
+const defaults: Preferences = {
+  heartbeat_enabled: true,
+  emergency_enabled: true,
+  quiet_hours_enabled: false,
+  quiet_hours_start: '22:00',
+  quiet_hours_end: '07:00',
+  timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+};
 
 export default function SettingsScreen() {
+  const insets = useSafeAreaInsets();
   const [userId, setUserId] = useState<string | null>(null);
+  const [userEmail, setUserEmail] = useState<string | null>(null);
+  const [currentDeviceId, setCurrentDeviceId] = useState<string | null>(null);
   const [preferences, setPreferences] = useState(defaults);
+  const preferencesRef = useRef(defaults);
+  const [livePrefs, setLivePrefs] = useState<LiveCheckinPreferences>(defaultLiveCheckinPreferences);
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [devices, setDevices] = useState<Device[]>([]);
+  const [securityLog, setSecurityLog] = useState<SecurityEvent[]>([]);
+  const [pairingHistory, setPairingHistory] = useState<PairingHistoryRow[]>([]);
   const [contactName, setContactName] = useState('');
   const [contactPhone, setContactPhone] = useState('');
+  const [showAddContact, setShowAddContact] = useState(false);
+  const [showSecurityLog, setShowSecurityLog] = useState(false);
+  const [showPairingHistory, setShowPairingHistory] = useState(false);
+  const [showSosGuide, setShowSosGuide] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [widgetDetails, setWidgetDetails] = useState(false);
   const [widgetBusy, setWidgetBusy] = useState(false);
 
+  const applyPreferences = (next: Preferences) => {
+    preferencesRef.current = next;
+    setPreferences(next);
+  };
+
   const refresh = useCallback(async () => {
-    if (!supabase) { setLoading(false); return; }
+    if (!supabase) { setLoading(false); setRefreshing(false); return; }
     try {
-      const { data: auth } = await supabase.auth.getUser();
-      if (!auth.user) return;
-      setUserId(auth.user.id);
-      const [prefResult, contactResult, deviceResult] = await Promise.all([
-        supabase.from('notification_preferences').select('heartbeat_enabled,emergency_enabled,quiet_hours_enabled,quiet_hours_start,quiet_hours_end,timezone').eq('user_id', auth.user.id).maybeSingle(),
-        supabase.from('emergency_contacts').select('id,contact_name,contact_phone,priority').eq('user_id', auth.user.id).order('priority'),
-        supabase.from('device_sessions').select('id,device_label,last_seen_at,revoked_at').eq('user_id', auth.user.id).order('last_seen_at', { ascending: false }),
+      const [user, localSessionId] = await Promise.all([
+        resolveConnectedUser(),
+        SecureStore.getItemAsync(DEVICE_SESSION_ID).catch(() => null),
+      ]);
+      if (!user) return;
+      setUserId(user.id);
+      setUserEmail(user.email ?? null);
+      setCurrentDeviceId(localSessionId);
+
+      const [prefResult, contactResult, deviceResult, logRows, historyRows, loadedLivePrefs] = await Promise.all([
+        supabase.from('notification_preferences').select('heartbeat_enabled,emergency_enabled,quiet_hours_enabled,quiet_hours_start,quiet_hours_end,timezone').eq('user_id', user.id).maybeSingle(),
+        supabase.from('emergency_contacts').select('id,contact_name,contact_phone,priority').eq('user_id', user.id).order('priority'),
+        supabase.from('device_sessions').select('id,device_label,last_seen_at,revoked_at').eq('user_id', user.id).order('last_seen_at', { ascending: false }),
+        loadSecurityEvents(12).catch(() => [] as SecurityEvent[]),
+        loadPairingHistory().catch(() => [] as PairingHistoryRow[]),
+        loadMyLiveCheckinPreferences(user.id).catch(() => defaultLiveCheckinPreferences),
       ]);
       if (prefResult.error) throw prefResult.error;
       if (contactResult.error) throw contactResult.error;
       if (deviceResult.error) throw deviceResult.error;
-      setPreferences(prefResult.data ? {
-        ...defaults,
-        ...prefResult.data,
-        quiet_hours_start: prefResult.data.quiet_hours_start?.slice(0, 5) ?? null,
-        quiet_hours_end: prefResult.data.quiet_hours_end?.slice(0, 5) ?? null,
-      } as Preferences : defaults);
+      const loadedPrefs: Preferences = prefResult.data
+        ? {
+            ...defaults,
+            ...prefResult.data,
+            quiet_hours_start: prefResult.data.quiet_hours_start?.slice(0, 5) ?? '22:00',
+            quiet_hours_end: prefResult.data.quiet_hours_end?.slice(0, 5) ?? '07:00',
+          }
+        : defaults;
+      applyPreferences(loadedPrefs);
+      setLivePrefs(loadedLivePrefs);
       setContacts((contactResult.data ?? []) as Contact[]);
       setDevices((deviceResult.data ?? []) as Device[]);
-    } catch (error) { Alert.alert('Could not load settings', error instanceof Error ? error.message : 'Please try again.'); }
-    finally { setLoading(false); }
+      setSecurityLog(logRows);
+      setPairingHistory(historyRows);
+    } catch (error) {
+      Alert.alert('Could not load settings', error instanceof Error ? error.message : 'Please try again.');
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
   }, []);
+
   useFocusEffect(useCallback(() => { void refresh(); }, [refresh]));
-  useFocusEffect(useCallback(() => { let active = true; void getWidgetDetailsEnabled().then((value) => { if (active) setWidgetDetails(value); }).catch(() => undefined); return () => { active = false; }; }, []));
+  useFocusEffect(useCallback(() => {
+    let active = true;
+    void getWidgetDetailsEnabled().then((value) => { if (active) setWidgetDetails(value); }).catch(() => undefined);
+    return () => { active = false; };
+  }, []));
 
   async function changeWidgetDetails(enabled: boolean) {
+    tapHaptic();
     const previous = widgetDetails;
-    setWidgetDetails(enabled); setWidgetBusy(true);
+    setWidgetDetails(enabled);
+    setWidgetBusy(true);
     try { await setWidgetDetailsEnabled(enabled); }
-    catch (error) { setWidgetDetails(previous); Alert.alert('Could not update widget', error instanceof Error ? error.message : 'Please try again.'); }
-    finally { setWidgetBusy(false); }
+    catch (error) {
+      setWidgetDetails(previous);
+      Alert.alert('Could not update widget', error instanceof Error ? error.message : 'Please try again.');
+    } finally { setWidgetBusy(false); }
   }
 
   async function savePreferences(next: Preferences) {
-    setPreferences(next);
+    tapHaptic();
+    const previous = preferencesRef.current;
+    applyPreferences(next);
     if (!supabase) return;
     setBusy(true);
     try {
@@ -69,24 +162,59 @@ export default function SettingsScreen() {
         heartbeat_on: next.heartbeat_enabled,
         emergency_on: next.emergency_enabled,
         quiet_enabled: next.quiet_hours_enabled,
-        quiet_start: next.quiet_hours_enabled ? next.quiet_hours_start : null,
-        quiet_end: next.quiet_hours_enabled ? next.quiet_hours_end : null,
+        quiet_start: next.quiet_hours_enabled ? (next.quiet_hours_start ?? '22:00') : null,
+        quiet_end: next.quiet_hours_enabled ? (next.quiet_hours_end ?? '07:00') : null,
         timezone_name: next.timezone,
       });
       if (error) throw error;
-    } catch (error) { setPreferences(preferences); Alert.alert('Could not save preference', error instanceof Error ? error.message : 'Please try again.'); }
-    finally { setBusy(false); }
+    } catch (error) {
+      applyPreferences(previous);
+      Alert.alert('Could not save preference', error instanceof Error ? error.message : 'Please try again.');
+    } finally { setBusy(false); }
+  }
+
+  function commitQuietHours() {
+    const current = preferencesRef.current;
+    if (!isValidTime24h(current.quiet_hours_start) || !isValidTime24h(current.quiet_hours_end)) {
+      Alert.alert('Check quiet hours', 'Enter both times in 24-hour HH:MM format, such as 22:00 and 07:00.');
+      return;
+    }
+    void savePreferences({
+      ...current,
+      quiet_hours_start: current.quiet_hours_start!.trim(),
+      quiet_hours_end: current.quiet_hours_end!.trim(),
+    });
+  }
+
+  async function toggleLivePref(patch: Partial<LiveCheckinPreferences>) {
+    if (!userId || busy) return;
+    tapHaptic();
+    const next = { ...livePrefs, ...patch };
+    setLivePrefs(next);
+    await saveMyLiveCheckinPreferences(userId, next);
   }
 
   async function addContact() {
-    const name = contactName.trim(); const phone = contactPhone.trim();
-    if (!name || name.length > 80 || phone.length < 3 || phone.length > 40) return Alert.alert('Check contact details', 'Enter a name and a phone number between 3 and 40 characters.');
+    if (busy) return;
+    const name = contactName.trim();
+    const phone = contactPhone.trim();
+    if (!name || name.length > 80) return Alert.alert('Check contact name', 'Enter a name between 1 and 80 characters.');
+    if (!isValidPhoneNumber(phone)) return Alert.alert('Check phone number', 'Enter a valid phone number.');
+    if (contacts.some((c) => c.contact_phone.replace(/\D/g, '') === phone.replace(/\D/g, ''))) {
+      return Alert.alert('Already added', 'A trusted contact with that phone number is already saved.');
+    }
+    const priority = findNextPriority(contacts.map((c) => c.priority), MAX_CONTACTS);
+    if (priority === null) return Alert.alert('Limit reached', `You can save up to ${MAX_CONTACTS} trusted contacts.`);
     if (!supabase || !userId) return;
     setBusy(true);
     try {
-      const { error } = await supabase.from('emergency_contacts').insert({ user_id: userId, contact_name: name, contact_phone: phone, priority: contacts.length + 1 });
+      const { error } = await supabase.from('emergency_contacts').insert({ user_id: userId, contact_name: name, contact_phone: phone, priority });
       if (error) throw error;
-      setContactName(''); setContactPhone(''); await refresh();
+      successHaptic();
+      setContactName('');
+      setContactPhone('');
+      setShowAddContact(false);
+      await refresh();
     } catch (error) { Alert.alert('Could not save contact', error instanceof Error ? error.message : 'Please try again.'); }
     finally { setBusy(false); }
   }
@@ -102,71 +230,750 @@ export default function SettingsScreen() {
     if (!supabase) return;
     const { error } = await supabase.rpc('revoke_device', { device_session_id: device.id });
     if (error) Alert.alert('Could not revoke device', error.message);
-    else setDevices((current) => current.map((row) => row.id === device.id ? { ...row, revoked_at: new Date().toISOString() } : row));
+    else {
+      if (device.id === currentDeviceId) {
+        await SecureStore.deleteItemAsync(DEVICE_SESSION_ID).catch(() => undefined);
+        setCurrentDeviceId(null);
+      }
+      setDevices((current) => current.map((row) => row.id === device.id ? { ...row, revoked_at: new Date().toISOString() } : row));
+      void logSecurityEvent('device_revoked', { label: device.device_label });
+    }
   }
 
   function confirmDeleteAccount() {
-    Alert.alert('Delete your NearUs account?', 'This permanently deletes your account and private memories. This cannot be undone.', [
-      { text: 'Cancel', style: 'cancel' },
-      { text: 'Delete account', style: 'destructive', onPress: async () => {
-        if (!supabase) return;
-        setBusy(true);
-        try {
-          const { data, error } = await supabase.functions.invoke('delete-account', { body: {} });
-          if (error) throw error;
-          await supabase.auth.signOut({ scope: 'local' });
-          if (data?.cleanup_pending) Alert.alert('Account deleted', 'Your account is gone. Some private storage cleanup could not be confirmed and needs administrator follow-up.', [{ text: 'Continue', onPress: () => router.replace('/(auth)/sign-in') }]);
-          else router.replace('/(auth)/sign-in');
-        } catch (error) { setBusy(false); Alert.alert('Could not delete account', error instanceof Error ? error.message : 'Please try again.'); }
-      } },
-    ]);
+    Alert.alert(
+      'Delete your NearUs account?',
+      'This permanently deletes your account, pairing, and shared couple memories from storage. This cannot be undone.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete account',
+          style: 'destructive',
+          onPress: async () => {
+            if (!supabase) return;
+            setBusy(true);
+            try {
+              const { data, error } = await supabase.functions.invoke('delete-account', { body: {} });
+              if (error) throw error;
+              await Promise.allSettled([
+                stopBackgroundLocationUpdates(),
+                clearNearUsWidget(),
+                clearLocalDeviceSession(),
+                clearCachedAccount(userId ?? undefined),
+              ]);
+              await supabase.auth.signOut({ scope: 'local' });
+              if (data?.cleanup_pending) {
+                Alert.alert('Account deleted', 'Your account is gone. Some private storage cleanup needs administrator follow-up.', [
+                  { text: 'Continue', onPress: () => router.replace('/(auth)/sign-in') },
+                ]);
+              } else {
+                router.replace('/(auth)/sign-in');
+              }
+            } catch (error) {
+              setBusy(false);
+              Alert.alert('Could not delete account', error instanceof Error ? error.message : 'Please try again.');
+            }
+          },
+        },
+      ],
+    );
   }
 
-  return <ScrollView style={styles.screen} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-    <Text style={styles.kicker}>YOUR CONTROLS</Text><Text style={styles.title}>Settings</Text>
-    {loading ? <ActivityIndicator style={styles.loader} color={colors.accent} /> : <>
-      <Card title="Notifications">
-        <SettingRow title="Heartbeat messages" detail="Allow push alerts for affection messages." value={preferences.heartbeat_enabled} disabled={busy} onValueChange={(value) => void savePreferences({ ...preferences, heartbeat_enabled: value })} />
-        <SettingRow title="Emergency alerts" detail="Allow push alerts for your partner’s emergency sessions." value={preferences.emergency_enabled} disabled={busy} onValueChange={(value) => void savePreferences({ ...preferences, emergency_enabled: value })} />
-        <SettingRow title="Quiet hours" detail="Suppress heartbeat push notifications during this time." value={preferences.quiet_hours_enabled} disabled={busy} onValueChange={(value) => void savePreferences({ ...preferences, quiet_hours_enabled: value })} />
-        {preferences.quiet_hours_enabled ? <View style={styles.timeRow}>
-          <TextInput value={preferences.quiet_hours_start ?? ''} onChangeText={(value) => setPreferences((p) => ({ ...p, quiet_hours_start: value }))} onEndEditing={() => commitQuietHours(preferences, savePreferences)} placeholder="22:00" accessibilityLabel="Quiet hours start" keyboardType="numbers-and-punctuation" style={styles.timeInput} />
-          <Text style={styles.body}>to</Text>
-          <TextInput value={preferences.quiet_hours_end ?? ''} onChangeText={(value) => setPreferences((p) => ({ ...p, quiet_hours_end: value }))} onEndEditing={() => commitQuietHours(preferences, savePreferences)} placeholder="07:00" accessibilityLabel="Quiet hours end" keyboardType="numbers-and-punctuation" style={styles.timeInput} />
-        </View> : null}
-        <Text style={styles.meta}>Timezone: {preferences.timezone}. Emergency alerts are not suppressed by quiet hours.</Text>
-      </Card>
-      <Card title="Trusted contacts">
-        <Text style={styles.body}>Contacts are stored privately. The current app does not send SMS or call them automatically.</Text>
-        {contacts.map((contact) => <View key={contact.id} style={styles.row}><View style={styles.flex}><Text style={styles.rowTitle}>{contact.contact_name}</Text><Text style={styles.meta}>{contact.contact_phone}</Text></View><Pressable accessibilityRole="button" onPress={() => Alert.alert('Remove contact?', contact.contact_name, [{ text: 'Cancel', style: 'cancel' }, { text: 'Remove', style: 'destructive', onPress: () => void removeContact(contact) }])}><Text style={styles.remove}>Remove</Text></Pressable></View>)}
-        <TextInput value={contactName} onChangeText={setContactName} placeholder="Contact name" placeholderTextColor={colors.textMuted} accessibilityLabel="Contact name" style={styles.input} />
-        <TextInput value={contactPhone} onChangeText={setContactPhone} placeholder="Phone number" placeholderTextColor={colors.textMuted} accessibilityLabel="Contact phone number" keyboardType="phone-pad" style={styles.input} />
-        <Button label="Add trusted contact" onPress={addContact} disabled={busy} />
-      </Card>
-      <Card title="Devices">
-        {devices.length ? devices.map((device) => <View key={device.id} style={styles.row}><View style={styles.flex}><Text style={styles.rowTitle}>{device.device_label}</Text><Text style={styles.meta}>{device.revoked_at ? 'Revoked' : `Last active ${new Date(device.last_seen_at).toLocaleString()}`}</Text></View>{!device.revoked_at ? <Pressable accessibilityRole="button" onPress={() => Alert.alert('Revoke device?', `${device.device_label} will stop receiving NearUs push notifications.`, [{ text: 'Cancel', style: 'cancel' }, { text: 'Revoke', style: 'destructive', onPress: () => void revokeDevice(device) }])}><Text style={styles.remove}>Revoke</Text></Pressable> : null}</View>) : <Text style={styles.body}>No devices are registered yet. Pair and allow notifications to add this device.</Text>}
-      </Card>
-      <Card title="Privacy">
-        {Platform.OS === 'android' ? <>
-          <SettingRow title="Show partner details on widget" detail="Off by default. When enabled, the Android home screen widget can show your partner’s name and latest note." value={widgetDetails} disabled={widgetBusy} onValueChange={(value) => void changeWidgetDetails(value)} />
-          <Text style={styles.meta}>The NearUs home screen widget is available in an Android development or production build. It cannot run in Expo Go.</Text>
-        </> : <Text style={styles.meta}>The home screen widget is currently available on Android.</Text>}
-        <Text style={styles.body}>Your location, emergency consent, and notification preferences are managed in Orbit and this screen. Unpairing removes shared access immediately.</Text>
-        <Pressable accessibilityRole="button" disabled={busy} onPress={confirmDeleteAccount}><Text style={styles.deleteAccount}>Delete NearUs account</Text></Pressable>
-      </Card>
-    </>}
-  </ScrollView>;
+  const activeDevices = devices.filter((d) => !d.revoked_at).length;
+
+  return (
+    <View style={styles.root}>
+      <ModernRefreshScroll
+        style={styles.screen}
+        contentContainerStyle={[
+          styles.content,
+          {
+            paddingTop: Math.max(insets.top + 12, 22),
+            paddingBottom: Math.max(insets.bottom + 14, 24) + 86,
+          },
+        ]}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        refreshing={refreshing}
+        onRefresh={() => { setRefreshing(true); void refresh(); }}
+      >
+        {/* Minimal header */}
+        <View style={styles.headerRow}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Back"
+            onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)'))}
+            style={styles.backBtn}
+          >
+            <Ionicons name="chevron-back" size={20} color={colors.text} />
+          </Pressable>
+          <View style={styles.headerCopy}>
+            <Text style={styles.title}>Settings</Text>
+            <Text style={styles.subtitle} numberOfLines={1}>
+              {userEmail ?? 'Privacy, alerts & account controls'}
+            </Text>
+          </View>
+        </View>
+
+        {loading ? (
+          <SettingsSkeleton />
+        ) : (
+          <View style={styles.sections}>
+            {/* NOTIFICATIONS */}
+            <View style={styles.groupWrap}>
+              <Text style={styles.groupLabel}>NOTIFICATIONS</Text>
+              <View style={styles.groupCard}>
+                <SettingToggleRow
+                  icon="heart-outline"
+                  title="Heartbeats & notes"
+                  detail="Hugs, kisses, and quiet moments."
+                  value={preferences.heartbeat_enabled}
+                  disabled={busy}
+                  onValueChange={(value) => void savePreferences({ ...preferencesRef.current, heartbeat_enabled: value })}
+                />
+                <SettingToggleRow
+                  icon="shield-outline"
+                  title="Emergency SOS alerts"
+                  detail="High-priority alerts & urgent check-ins."
+                  value={preferences.emergency_enabled}
+                  disabled={busy}
+                  onValueChange={(value) => void savePreferences({ ...preferencesRef.current, emergency_enabled: value })}
+                />
+                <SettingToggleRow
+                  icon="moon-outline"
+                  title="Quiet hours"
+                  detail={`Mute moment pushes (${preferences.timezone}).`}
+                  value={preferences.quiet_hours_enabled}
+                  disabled={busy}
+                  last={!preferences.quiet_hours_enabled && Platform.OS !== 'android'}
+                  onValueChange={(value) => void savePreferences({
+                    ...preferencesRef.current,
+                    quiet_hours_enabled: value,
+                    quiet_hours_start: preferencesRef.current.quiet_hours_start || '22:00',
+                    quiet_hours_end: preferencesRef.current.quiet_hours_end || '07:00',
+                  })}
+                />
+
+                {preferences.quiet_hours_enabled ? (
+                  <View style={[styles.quietPanel, Platform.OS !== 'android' && styles.noBorder]}>
+                    <View style={styles.timeRow}>
+                      <FocusInput
+                        containerStyle={styles.flex}
+                        value={preferences.quiet_hours_start ?? ''}
+                        onChangeText={(value) => applyPreferences({ ...preferencesRef.current, quiet_hours_start: value })}
+                        onEndEditing={commitQuietHours}
+                        placeholder="22:00"
+                        accessibilityLabel="Quiet hours start"
+                        keyboardType="numbers-and-punctuation"
+                        maxLength={5}
+                      />
+                      <Text style={styles.timeSep}>to</Text>
+                      <FocusInput
+                        containerStyle={styles.flex}
+                        value={preferences.quiet_hours_end ?? ''}
+                        onChangeText={(value) => applyPreferences({ ...preferencesRef.current, quiet_hours_end: value })}
+                        onEndEditing={commitQuietHours}
+                        placeholder="07:00"
+                        accessibilityLabel="Quiet hours end"
+                        keyboardType="numbers-and-punctuation"
+                        maxLength={5}
+                      />
+                    </View>
+                    <ScalePressable
+                      accessibilityRole="button"
+                      disabled={busy}
+                      onPress={commitQuietHours}
+                      containerStyle={styles.fullWidth}
+                      style={styles.secondaryBtn}
+                    >
+                      <Ionicons name="checkmark" size={16} color={colors.accent} />
+                      <Text style={styles.secondaryBtnText}>Save quiet hours</Text>
+                    </ScalePressable>
+                    <Text style={styles.hint}>Emergency SOS alerts always bypass quiet hours.</Text>
+                  </View>
+                ) : null}
+
+                {Platform.OS === 'android' ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => { tapHaptic(); setShowSosGuide(true); }}
+                    style={[styles.navRow, styles.noBorder]}
+                  >
+                    <View style={styles.iconBox}>
+                      <Ionicons name="volume-high-outline" size={17} color={colors.accent} />
+                    </View>
+                    <View style={styles.flex}>
+                      <Text style={styles.rowTitle}>SOS sound & DND override</Text>
+                      <Text style={styles.rowSub}>Manage alarm tone and bypass mute on Android.</Text>
+                    </View>
+                    <Ionicons name="chevron-forward" size={16} color={colors.textSubtle} />
+                  </Pressable>
+                ) : null}
+              </View>
+            </View>
+
+            {/* LIVE CHECK-IN PERMISSIONS */}
+            <View style={styles.groupWrap}>
+              <Text style={styles.groupLabel}>LIVE CHECK-IN</Text>
+              <View style={styles.groupCard}>
+                <SettingToggleRow
+                  icon="videocam-outline"
+                  title="Camera check-in"
+                  detail="Mutual opt-in for front & back video check-ins."
+                  value={livePrefs.live_camera_checkin_enabled}
+                  disabled={busy}
+                  onValueChange={(value) => void toggleLivePref({ live_camera_checkin_enabled: value })}
+                />
+                <SettingToggleRow
+                  icon="mic-outline"
+                  title="Audio check-in"
+                  detail="Mutual opt-in for voice-only check-in requests."
+                  value={livePrefs.live_audio_checkin_enabled}
+                  disabled={busy}
+                  onValueChange={(value) => void toggleLivePref({ live_audio_checkin_enabled: value })}
+                />
+                <SettingToggleRow
+                  icon="volume-medium-outline"
+                  title="Quick voice drop"
+                  detail="Allow direct talk pings when enabled by both."
+                  value={livePrefs.live_voice_drop_enabled}
+                  disabled={busy}
+                  last
+                  onValueChange={(value) => void toggleLivePref({ live_voice_drop_enabled: value })}
+                />
+              </View>
+              <Text style={styles.groupFootnote}>
+                Both partners must opt in. Active check-ins always display a live indicator and notify your partner.
+              </Text>
+            </View>
+
+            {/* TRUSTED CONTACTS */}
+            <View style={styles.groupWrap}>
+              <View style={styles.groupHeadRow}>
+                <Text style={styles.groupLabel}>TRUSTED CONTACTS</Text>
+                <Text style={styles.groupMeta}>{contacts.length} / {MAX_CONTACTS}</Text>
+              </View>
+              <View style={styles.groupCard}>
+                {contacts.map((contact, idx) => {
+                  const isLast = idx === contacts.length - 1 && contacts.length >= MAX_CONTACTS;
+                  return (
+                    <View key={contact.id} style={[styles.itemRow, isLast && styles.noBorder]}>
+                      <View style={styles.iconBox}>
+                        <Ionicons name="person-outline" size={16} color={colors.accent} />
+                      </View>
+                      <View style={styles.flex}>
+                        <Text style={styles.rowTitle} numberOfLines={1}>{contact.contact_name}</Text>
+                        <Text style={styles.rowSub} numberOfLines={1}>{contact.contact_phone}</Text>
+                      </View>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`Remove ${contact.contact_name}`}
+                        onPress={() => Alert.alert('Remove contact?', contact.contact_name, [
+                          { text: 'Cancel', style: 'cancel' },
+                          { text: 'Remove', style: 'destructive', onPress: () => void removeContact(contact) },
+                        ])}
+                        style={styles.pillDanger}
+                      >
+                        <Text style={styles.pillDangerText}>Remove</Text>
+                      </Pressable>
+                    </View>
+                  );
+                })}
+
+                {contacts.length < MAX_CONTACTS ? (
+                  showAddContact ? (
+                    <View style={[styles.addForm, styles.noBorder]}>
+                      <FocusInput
+                        value={contactName}
+                        onChangeText={setContactName}
+                        icon="person-add-outline"
+                        maxLength={80}
+                        placeholder="Contact name"
+                        accessibilityLabel="Contact name"
+                      />
+                      <FocusInput
+                        value={contactPhone}
+                        onChangeText={setContactPhone}
+                        icon="call-outline"
+                        maxLength={40}
+                        placeholder="Phone number"
+                        accessibilityLabel="Contact phone number"
+                        keyboardType="phone-pad"
+                      />
+                      <View style={styles.formActions}>
+                        <ScalePressable
+                          accessibilityRole="button"
+                          onPress={() => { setShowAddContact(false); setContactName(''); setContactPhone(''); }}
+                          containerStyle={styles.flex}
+                          style={styles.cancelBtn}
+                        >
+                          <Text style={styles.cancelBtnText}>Cancel</Text>
+                        </ScalePressable>
+                        <ScalePressable
+                          accessibilityRole="button"
+                          disabled={busy}
+                          onPress={() => void addContact()}
+                          containerStyle={styles.flex}
+                          style={styles.primaryBtn}
+                        >
+                          <Text style={styles.primaryBtnText}>Save contact</Text>
+                        </ScalePressable>
+                      </View>
+                    </View>
+                  ) : (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => { tapHaptic(); setShowAddContact(true); }}
+                      style={[styles.navRow, styles.noBorder]}
+                    >
+                      <View style={[styles.iconBox, styles.iconBoxTeal]}>
+                        <Ionicons name="add" size={18} color={colors.accent} />
+                      </View>
+                      <View style={styles.flex}>
+                        <Text style={styles.rowTitleTeal}>Add trusted contact</Text>
+                        <Text style={styles.rowSub}>One-tap Call & SMS shortcuts inside Emergency.</Text>
+                      </View>
+                    </Pressable>
+                  )
+                ) : null}
+              </View>
+            </View>
+
+            {/* DEVICES & SECURITY */}
+            <View style={styles.groupWrap}>
+              <View style={styles.groupHeadRow}>
+                <Text style={styles.groupLabel}>DEVICES & SECURITY</Text>
+                <Text style={styles.groupMeta}>{activeDevices} active</Text>
+              </View>
+              <View style={styles.groupCard}>
+                {devices.length ? devices.map((device) => (
+                  <View key={device.id} style={styles.itemRow}>
+                    <View style={styles.iconBox}>
+                      <Ionicons
+                        name="phone-portrait-outline"
+                        size={16}
+                        color={device.revoked_at ? colors.textSubtle : colors.accent}
+                      />
+                    </View>
+                    <View style={styles.flex}>
+                      <Text style={styles.rowTitle} numberOfLines={1}>
+                        {device.device_label}{device.id === currentDeviceId ? ' · This device' : ''}
+                      </Text>
+                      <Text style={styles.rowSub} numberOfLines={1}>
+                        {device.revoked_at ? 'Revoked' : `Active ${new Date(device.last_seen_at).toLocaleDateString()}`}
+                      </Text>
+                    </View>
+                    {!device.revoked_at ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        onPress={() => Alert.alert('Revoke device?', `${device.device_label} will stop receiving push notifications.`, [
+                          { text: 'Cancel', style: 'cancel' },
+                          { text: 'Revoke', style: 'destructive', onPress: () => void revokeDevice(device) },
+                        ])}
+                        style={styles.pillDanger}
+                      >
+                        <Text style={styles.pillDangerText}>Revoke</Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                )) : (
+                  <View style={styles.itemRow}>
+                    <View style={styles.iconBox}>
+                      <Ionicons name="phone-portrait-outline" size={16} color={colors.textSubtle} />
+                    </View>
+                    <View style={styles.flex}>
+                      <Text style={styles.rowTitle}>No devices registered</Text>
+                      <Text style={styles.rowSub}>Allow notifications after pairing to register this phone.</Text>
+                    </View>
+                  </View>
+                )}
+
+                {/* Collapsible security log */}
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => { tapHaptic(); setShowSecurityLog((v) => !v); }}
+                  style={styles.navRow}
+                >
+                  <View style={styles.iconBox}>
+                    <Ionicons name="time-outline" size={16} color={colors.textMuted} />
+                  </View>
+                  <View style={styles.flex}>
+                    <Text style={styles.rowTitle}>Security history</Text>
+                    <Text style={styles.rowSub}>{securityLog.length} recent events</Text>
+                  </View>
+                  <Ionicons name={showSecurityLog ? 'chevron-up' : 'chevron-down'} size={16} color={colors.textSubtle} />
+                </Pressable>
+                {showSecurityLog ? (
+                  <View style={styles.collapseBody}>
+                    {securityLog.length ? securityLog.map((event) => (
+                      <View key={event.id} style={styles.miniRow}>
+                        <Text style={styles.miniTitle}>{formatSecurityEvent(event)}</Text>
+                        <Text style={styles.miniMeta}>
+                          {event.device_label ? `${event.device_label} · ` : ''}{new Date(event.created_at).toLocaleString()}
+                        </Text>
+                      </View>
+                    )) : <Text style={styles.miniMeta}>No security events recorded yet.</Text>}
+                  </View>
+                ) : null}
+
+                {/* Collapsible pairing history */}
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => { tapHaptic(); setShowPairingHistory((v) => !v); }}
+                  style={[styles.navRow, !showPairingHistory && styles.noBorder]}
+                >
+                  <View style={styles.iconBox}>
+                    <Ionicons name="people-outline" size={16} color={colors.textMuted} />
+                  </View>
+                  <View style={styles.flex}>
+                    <Text style={styles.rowTitle}>Pairing history</Text>
+                    <Text style={styles.rowSub}>{pairingHistory.length} records</Text>
+                  </View>
+                  <Ionicons name={showPairingHistory ? 'chevron-up' : 'chevron-down'} size={16} color={colors.textSubtle} />
+                </Pressable>
+                {showPairingHistory ? (
+                  <View style={[styles.collapseBody, styles.noBorder]}>
+                    {pairingHistory.length ? pairingHistory.map((row) => (
+                      <View key={row.id} style={styles.historyRow}>
+                        <View style={styles.flex}>
+                          <Text style={styles.miniTitle}>{row.status === 'active' ? 'Active pairing' : 'Ended pairing'}</Text>
+                          <Text style={styles.miniMeta}>
+                            {new Date(row.created_at).toLocaleDateString()}
+                            {row.ended_at ? ` – ${new Date(row.ended_at).toLocaleDateString()}` : ''}
+                          </Text>
+                        </View>
+                        <StatusPill label={row.status.toUpperCase()} tone={row.status === 'active' ? 'accent' : 'neutral'} />
+                      </View>
+                    )) : <Text style={styles.miniMeta}>No pairings yet.</Text>}
+                  </View>
+                ) : null}
+              </View>
+            </View>
+
+            {/* PRIVACY & ACCOUNT */}
+            <View style={styles.groupWrap}>
+              <Text style={styles.groupLabel}>PRIVACY & ACCOUNT</Text>
+              <View style={styles.groupCard}>
+                {Platform.OS === 'android' ? (
+                  <SettingToggleRow
+                    icon="apps-outline"
+                    title="Show details on widgets"
+                    detail="Display partner name, distance & notes on home widgets."
+                    value={widgetDetails}
+                    disabled={widgetBusy}
+                    onValueChange={(value) => void changeWidgetDetails(value)}
+                  />
+                ) : (
+                  <View style={styles.itemRow}>
+                    <View style={styles.iconBox}>
+                      <Ionicons name="apps-outline" size={16} color={colors.textSubtle} />
+                    </View>
+                    <View style={styles.flex}>
+                      <Text style={styles.rowTitle}>Home-screen widgets</Text>
+                      <Text style={styles.rowSub}>Native Glance widgets are available on Android.</Text>
+                    </View>
+                  </View>
+                )}
+
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={busy}
+                  onPress={confirmDeleteAccount}
+                  style={[styles.navRow, styles.noBorder]}
+                >
+                  <View style={[styles.iconBox, styles.iconBoxDanger]}>
+                    <Ionicons name="trash-outline" size={16} color={colors.dangerText} />
+                  </View>
+                  <View style={styles.flex}>
+                    <Text style={styles.rowTitleDanger}>Delete NearUs account</Text>
+                    <Text style={styles.rowSub}>Permanently remove profile, pairing & memories.</Text>
+                  </View>
+                  <Ionicons name="chevron-forward" size={16} color={colors.dangerText} />
+                </Pressable>
+              </View>
+            </View>
+          </View>
+        )}
+      </ModernRefreshScroll>
+      <EmergencySetupModal visible={showSosGuide} onClose={() => setShowSosGuide(false)} />
+    </View>
+  );
 }
 
-function Card({ title, children }: { title: string; children: React.ReactNode }) { return <View style={styles.card}><Text style={styles.cardTitle}>{title}</Text>{children}</View>; }
-function commitQuietHours(value: Preferences, save: (next: Preferences) => Promise<void>) {
-  const valid = (time: string | null) => !!time && /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
-  if (!valid(value.quiet_hours_start) || !valid(value.quiet_hours_end)) {
-    Alert.alert('Check quiet hours', 'Enter both times in 24-hour HH:MM format, such as 22:00 and 07:00.');
-    return;
-  }
-  void save(value);
+function SettingToggleRow({
+  icon,
+  title,
+  detail,
+  value,
+  disabled,
+  last = false,
+  onValueChange,
+}: {
+  icon: keyof typeof Ionicons.glyphMap;
+  title: string;
+  detail: string;
+  value: boolean;
+  disabled: boolean;
+  last?: boolean;
+  onValueChange: (value: boolean) => void;
+}) {
+  return (
+    <View style={[styles.itemRow, last && styles.noBorder]}>
+      <View style={[styles.iconBox, value && styles.iconBoxTeal]}>
+        <Ionicons name={icon} size={17} color={value ? colors.accent : colors.textSubtle} />
+      </View>
+      <View style={styles.flex}>
+        <Text style={styles.rowTitle}>{title}</Text>
+        <Text style={styles.rowSub}>{detail}</Text>
+      </View>
+      <Switch
+        value={value}
+        disabled={disabled}
+        onValueChange={onValueChange}
+        trackColor={{ false: '#1E2C29', true: '#135E58' }}
+        thumbColor={value ? '#ECF4F1' : '#8BA09A'}
+        ios_backgroundColor="#1E2C29"
+        accessibilityLabel={title}
+      />
+    </View>
+  );
 }
-function SettingRow({ title, detail, value, disabled, onValueChange }: { title: string; detail: string; value: boolean; disabled: boolean; onValueChange: (value: boolean) => void }) { return <View style={styles.setting}><View style={styles.flex}><Text style={styles.rowTitle}>{title}</Text><Text style={styles.meta}>{detail}</Text></View><Switch value={value} disabled={disabled} onValueChange={onValueChange} trackColor={{ false: colors.border, true: colors.accentDeep }} thumbColor={value ? colors.accent : colors.textMuted} accessibilityLabel={title} /></View>; }
-function Button({ label, onPress, disabled }: { label: string; onPress: () => void; disabled: boolean }) { return <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress} style={[styles.button, disabled && styles.disabled]}><Text style={styles.buttonText}>{label}</Text></Pressable>; }
-const styles = StyleSheet.create({ screen: { flex: 1, backgroundColor: colors.background }, content: { padding: 24, paddingBottom: 42, gap: 14 }, kicker: { color: colors.accent, fontSize: 11, fontWeight: '700', letterSpacing: 1.5, marginTop: 12 }, title: { color: colors.text, fontSize: 30, fontWeight: '700', marginBottom: 8 }, loader: { marginTop: 100 }, card: { backgroundColor: colors.surface, borderRadius: radius.lg, padding: spacing.lg, borderWidth: 1, borderColor: colors.border, gap: 14 }, cardTitle: { color: colors.text, fontSize: 17, fontWeight: '700' }, body: { color: colors.textMuted, fontSize: 14, lineHeight: 21 }, setting: { flexDirection: 'row', alignItems: 'center', gap: 8 }, flex: { flex: 1 }, row: { minHeight: 50, borderBottomWidth: 1, borderBottomColor: colors.border, flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8 }, rowTitle: { color: colors.text, fontSize: 14, fontWeight: '600' }, meta: { color: colors.textMuted, fontSize: 12, lineHeight: 17, marginTop: 3 }, remove: { color: colors.danger, fontWeight: '600', padding: 8 }, deleteAccount: { color: colors.danger, fontSize: 14, fontWeight: '700', paddingVertical: 8 }, timeRow: { flexDirection: 'row', gap: 10, alignItems: 'center' }, timeInput: { flex: 1, minHeight: 44, backgroundColor: colors.input, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: 12, color: colors.text, textAlign: 'center' }, input: { minHeight: 48, backgroundColor: colors.input, borderWidth: 1, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: 12, color: colors.text }, button: { minHeight: 48, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center', borderRadius: radius.md }, buttonText: { color: colors.background, fontSize: 14, fontWeight: '700' }, disabled: { opacity: 0.5 } });
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: colors.background },
+  screen: { flex: 1 },
+  content: { paddingHorizontal: 20, gap: 20 },
+  flex: { flex: 1 },
+  fullWidth: { width: '100%', alignSelf: 'stretch' },
+
+  headerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  backBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  headerCopy: { flex: 1, minWidth: 0 },
+  title: {
+    fontFamily: fontFamily.bold,
+    color: colors.text,
+    fontSize: 22,
+    fontWeight: '700',
+    letterSpacing: -0.4,
+  },
+  subtitle: {
+    fontFamily: fontFamily.regular,
+    color: colors.textSubtle,
+    fontSize: 12.5,
+    marginTop: 1,
+  },
+
+  sections: { gap: 22 },
+  groupWrap: { gap: 8 },
+  groupHeadRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 4,
+  },
+  groupLabel: {
+    fontFamily: fontFamily.medium,
+    color: colors.textSubtle,
+    fontSize: 11,
+    fontWeight: '600',
+    letterSpacing: 1.1,
+    paddingHorizontal: 4,
+  },
+  groupMeta: {
+    fontFamily: fontFamily.medium,
+    color: colors.textMuted,
+    fontSize: 11.5,
+  },
+  groupFootnote: {
+    fontFamily: fontFamily.regular,
+    color: colors.textSubtle,
+    fontSize: 12,
+    lineHeight: 17,
+    paddingHorizontal: 6,
+  },
+  groupCard: {
+    backgroundColor: colors.surface,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: colors.border,
+    overflow: 'hidden',
+  },
+
+  itemRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(255, 255, 255, 0.06)',
+  },
+  navRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(255, 255, 255, 0.06)',
+  },
+  noBorder: { borderBottomWidth: 0 },
+
+  iconBox: {
+    width: 36,
+    height: 36,
+    borderRadius: 11,
+    backgroundColor: 'rgba(255, 255, 255, 0.05)',
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  iconBoxTeal: {
+    backgroundColor: 'rgba(45, 212, 191, 0.11)',
+    borderColor: 'rgba(45, 212, 191, 0.25)',
+  },
+  iconBoxDanger: {
+    backgroundColor: colors.dangerSurface,
+    borderColor: colors.dangerBorder,
+  },
+
+  rowTitle: {
+    fontFamily: fontFamily.medium,
+    color: colors.text,
+    fontSize: 14.5,
+    fontWeight: '600',
+  },
+  rowTitleTeal: {
+    fontFamily: fontFamily.medium,
+    color: colors.accent,
+    fontSize: 14.5,
+    fontWeight: '600',
+  },
+  rowTitleDanger: {
+    fontFamily: fontFamily.medium,
+    color: colors.dangerText,
+    fontSize: 14.5,
+    fontWeight: '600',
+  },
+  rowSub: {
+    fontFamily: fontFamily.regular,
+    color: colors.textMuted,
+    fontSize: 12.5,
+    lineHeight: 17,
+    marginTop: 1,
+  },
+
+  quietPanel: {
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+    gap: 10,
+    backgroundColor: 'rgba(9, 16, 15, 0.45)',
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(255, 255, 255, 0.06)',
+  },
+  timeRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  timeSep: { fontFamily: fontFamily.regular, color: colors.textMuted, fontSize: 13 },
+  hint: { fontFamily: fontFamily.regular, color: colors.textSubtle, fontSize: 12 },
+
+  addForm: {
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+    gap: 10,
+    backgroundColor: 'rgba(9, 16, 15, 0.45)',
+  },
+  formActions: { flexDirection: 'row', gap: 10, marginTop: 2 },
+  primaryBtn: {
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  primaryBtnText: {
+    fontFamily: fontFamily.medium,
+    color: '#061412',
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  cancelBtn: {
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: 'rgba(255, 255, 255, 0.06)',
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  cancelBtnText: {
+    fontFamily: fontFamily.medium,
+    color: colors.textMuted,
+    fontSize: 14,
+    fontWeight: '500',
+  },
+  secondaryBtn: {
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: colors.accentSoft,
+    borderWidth: 1,
+    borderColor: 'rgba(45, 212, 191, 0.28)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    overflow: 'hidden',
+  },
+  secondaryBtnText: {
+    fontFamily: fontFamily.medium,
+    color: colors.accent,
+    fontSize: 13.5,
+    fontWeight: '600',
+  },
+
+  pillDanger: {
+    height: 32,
+    paddingHorizontal: 12,
+    borderRadius: 16,
+    backgroundColor: colors.dangerSurface,
+    borderWidth: 1,
+    borderColor: colors.dangerBorder,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  pillDangerText: {
+    fontFamily: fontFamily.medium,
+    color: colors.dangerText,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+
+  collapseBody: {
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    gap: 10,
+    backgroundColor: 'rgba(9, 16, 15, 0.42)',
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(255, 255, 255, 0.06)',
+  },
+  miniRow: { gap: 1 },
+  historyRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  miniTitle: { fontFamily: fontFamily.medium, color: colors.text, fontSize: 13, fontWeight: '500' },
+  miniMeta: { fontFamily: fontFamily.regular, color: colors.textSubtle, fontSize: 11.5 },
+});

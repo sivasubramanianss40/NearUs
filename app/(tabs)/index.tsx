@@ -1,343 +1,1396 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Animated, Pressable, ScrollView, Share, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
-import { router, useLocalSearchParams } from 'expo-router';
-import { supabase } from '@/services/supabase';
+import {
+  Animated,
+  AppState,
+  Easing,
+  Image,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+} from 'react-native';
+import { router, useFocusEffect, useLocalSearchParams, type Href } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as ImagePicker from 'expo-image-picker';
+import * as Location from 'expo-location';
+import { Ionicons } from '@expo/vector-icons';
+import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
+import { DotMatrixText } from '@/components/ui/DotMatrixText';
+import { supabase, uniqueChannelName } from '@/services/supabase';
 import { registerPushDevice, unregisterPushDevice } from '@/services/notifications';
-import { acceptInvitation, createInvitation, endPairing, loadPairing, loadRecentHeartbeats, rejectInvitation, sendHeartbeat, type HeartbeatEvent, type HeartbeatType, type PairingInvitation } from '@/services/pairing';
-import { colors, radius, spacing } from '@/theme/tokens';
-import { setWidgetDetailsEnabled, updateNearUsWidget } from '@/services/widget';
+import { loadPairing, loadRecentHeartbeats, sendHeartbeat, type HeartbeatEvent, type HeartbeatType, type Pairing } from '@/services/pairing';
+import { getAvatarUrl, uploadProfileAvatar } from '@/services/profile';
+import { loadSharedLocations, loadSharingPreferences, publishCurrentLocation, type LocationUpdate } from '@/services/location';
+import { getMemoryUrl, loadMemories } from '@/services/memories';
+import {
+  getTimeGreeting,
+  loadOrCreateProfile,
+  readCachedAccount,
+  resolveConnectedUser,
+  writeCachedAccount,
+  type CachedAccountState,
+} from '@/services/sessionCache';
+import {
+  clearNearUsWidget,
+  updateNearUsEmergencyWidget,
+  updateNearUsLastMetWidget,
+  updateNearUsOrbitWidget,
+  updateNearUsWidget,
+} from '@/services/widget';
+import { daysSinceLastMet, defaultMeetupState, formatLastMetShort, loadMeetupState, type MeetupState } from '@/services/meetup';
+import { successHaptic, tapHaptic, warningHaptic } from '@/services/haptics';
+import { distanceKm, formatDaysTogether, formatRelativeTime, isLocationStale } from '@/utils/format';
+import { AffectionIcon, FocusInput, ModernButton, ModernRefreshScroll, NavIcon, NearUsLogo, PairingBond, ScalePressable } from '@/components/ui/UiBundle';
+import { markBootReady } from '@/services/bootState';
+import { colors, fontFamily, radius, spacing } from '@/theme/tokens';
 import { Alert } from '@/services/alert';
+import {
+  DEFAULT_HERO_ADJUST,
+  HeroPhotoAdjustModal,
+  computeHeroImageStyle,
+  type HeroPhotoAdjust,
+} from '@/components/HeroPhotoAdjustModal';
 
-type Profile = { display_name: string; avatar_url: string | null };
+const CONNECT_ROUTE = '/(tabs)/connect' as unknown as Href;
+const MEETUP_ROUTE = '/meetup' as unknown as Href;
+const NOTIFICATIONS_ROUTE = '/notifications' as unknown as Href;
+const NOTIF_LAST_SEEN_KEY = (uid: string) => `nearus.notifications.last-seen.${uid}`;
+const HERO_PHOTO_KEY = (uid: string) => `nearus.home.partner-photo.${uid}`;
+const HERO_ADJUST_KEY = (uid: string) => `nearus.home.partner-photo-adjust.${uid}`;
+
+const QUICK_ORBS: {
+  type: Exclude<HeartbeatType, 'custom'>;
+  label: string;
+  tint: string;
+  ring: string;
+}[] = [
+    { type: 'thinking_of_you', label: 'Thinking\nof you', tint: colors.accent, ring: 'rgba(45, 212, 191, 0.34)' },
+    { type: 'hug', label: 'Hug', tint: '#DCE6E2', ring: colors.border },
+    { type: 'kiss', label: 'Kiss', tint: '#DCE6E2', ring: colors.border },
+    { type: 'missing_you', label: 'Miss you', tint: '#DCE6E2', ring: colors.border },
+    { type: 'good_morning', label: 'Morning', tint: '#DCE6E2', ring: colors.border },
+    { type: 'good_night', label: 'Night', tint: '#DCE6E2', ring: colors.border },
+  ];
+
+function formatOrbitDistance(km: number): string {
+  if (km < 0.01) return '< 10 m';
+  if (km < 1) return `${Math.round(km * 1000)} m`;
+  if (km < 100) return `${km.toFixed(1)} km`;
+  return `${Math.round(km)} km`;
+}
 
 export default function HomeScreen() {
   const { invite } = useLocalSearchParams<{ invite?: string }>();
+  const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
+
   const [userId, setUserId] = useState<string | null>(null);
   const [name, setName] = useState('');
-  const [savedName, setSavedName] = useState('');
+  const [myAvatarPath, setMyAvatarPath] = useState<string | null>(null);
+  const [pairingRow, setPairingRow] = useState<Pairing | null>(null);
+  const [partnerId, setPartnerId] = useState<string | null>(null);
   const [partnerName, setPartnerName] = useState<string | null>(null);
-  const [coupleId, setCoupleId] = useState<string | null>(null);
+  const [partnerAvatarUrl, setPartnerAvatarUrl] = useState<string | null>(null);
+  const [localPartnerPhoto, setLocalPartnerPhoto] = useState<string | null>(null);
+  const [heroAdjust, setHeroAdjust] = useState<HeroPhotoAdjust>(DEFAULT_HERO_ADJUST);
+  const [adjustOpen, setAdjustOpen] = useState(false);
+  const [heroBox, setHeroBox] = useState<{ w: number; h: number }>({ w: width, h: 320 });
+  const [photoNat, setPhotoNat] = useState<{ w: number; h: number } | null>(null);
   const [heartbeats, setHeartbeats] = useState<HeartbeatEvent[]>([]);
-  const [invitation, setInvitation] = useState<PairingInvitation | null>(null);
-  const [inviteCode, setInviteCode] = useState('');
-  const [customMessage, setCustomMessage] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const { width } = useWindowDimensions();
-  const pulse = useRef(new Animated.Value(0.94)).current;
-  const horizontalPadding = width < 360 ? 16 : width > 720 ? 32 : 22;
+  const [memoryCount, setMemoryCount] = useState(0);
+  const [memoryThumbs, setMemoryThumbs] = useState<string[]>([]);
+  const [distKm, setDistKm] = useState<number | null>(null);
+  const [partnerLastSeen, setPartnerLastSeen] = useState<string | null>(null);
+  const [notifLastSeenAt, setNotifLastSeenAt] = useState<string | null>(null);
+  const [meetupState, setMeetupState] = useState<MeetupState>(defaultMeetupState);
+  const [refreshing, setRefreshing] = useState(false);
+  const [offlineSaved, setOfflineSaved] = useState(false);
+  const [accountLoaded, setAccountLoaded] = useState(false);
+  const [sendingType, setSendingType] = useState<string | null>(null);
+  const [momentOpen, setMomentOpen] = useState(false);
+  const [customNote, setCustomNote] = useState('');
+  const [sendingNote, setSendingNote] = useState(false);
+  const [toastText, setToastText] = useState<string | null>(null);
 
-  const refresh = useCallback(async () => {
-    if (!supabase) { setLoading(false); return; }
-    setLoading(true);
+  const sosFill = useRef(new Animated.Value(0)).current;
+  const sosTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const toastOpacity = useRef(new Animated.Value(0)).current;
+  const sosTriggeredRef = useRef(false);
+  const locSyncRef = useRef(false);
+  const didMountRef = useRef(false);
+  const cacheRef = useRef<CachedAccountState | null>(null);
+  const [sosHolding, setSosHolding] = useState(false);
+
+  const applyLocationPoints = useCallback((uid: string, pId: string, locPoints: LocationUpdate[]) => {
+    const mine = locPoints.find((p) => p.user_id === uid);
+    const other = locPoints.find((p) => p.user_id === pId);
+    const computedDist = mine && other ? distanceKm(mine.latitude, mine.longitude, other.latitude, other.longitude) : null;
+    const lastSeen = other?.updated_at ?? null;
+    setDistKm(computedDist);
+    setPartnerLastSeen(lastSeen);
+    if (cacheRef.current) {
+      const nextCache: CachedAccountState = {
+        ...cacheRef.current,
+        distanceKm: computedDist,
+        partnerLastSeen: lastSeen,
+        updatedAt: new Date().toISOString(),
+      };
+      cacheRef.current = nextCache;
+      void writeCachedAccount(nextCache);
+    }
+    return { mine, other, computedDist, lastSeen };
+  }, []);
+
+  const syncForegroundLocationIfAllowed = useCallback(async (uid: string, pId: string) => {
+    if (locSyncRef.current) return;
+    locSyncRef.current = true;
     try {
-      const { data: authData, error: authError } = await supabase.auth.getUser();
-      if (authError) throw authError;
-      const user = authData.user;
-      if (!user) return;
-      setUserId(user.id);
-      const { data: profile, error: profileError } = await supabase.from('profiles').select('display_name,avatar_url').eq('id', user.id).single();
-      if (profileError) throw profileError;
-      const currentProfile = profile as Profile;
-      setName(currentProfile.display_name);
-      setSavedName(currentProfile.display_name);
-      const currentPairing = await loadPairing(user.id);
-      setPartnerName(currentPairing?.partner.display_name ?? null);
-      setCoupleId(currentPairing?.pairing.id ?? null);
-      setHeartbeats(currentPairing ? await loadRecentHeartbeats(currentPairing.pairing.id) : []);
-      if (!currentPairing) setInvitation(null);
-    } catch (error) {
-      Alert.alert('Could not load your account', error instanceof Error ? error.message : 'Please try again.');
+      const [perm, sharing] = await Promise.all([
+        Location.getForegroundPermissionsAsync().catch(() => null),
+        loadSharingPreferences(uid).catch(() => null),
+      ]);
+      if (perm?.status !== 'granted' || !sharing?.location_enabled) return;
+      await publishCurrentLocation().catch(() => undefined);
+      const updatedPoints = await loadSharedLocations(uid, pId).catch(() => null);
+      if (updatedPoints) applyLocationPoints(uid, pId, updatedPoints);
     } finally {
-      setLoading(false);
+      locSyncRef.current = false;
+    }
+  }, [applyLocationPoints]);
+
+  const coupleId = pairingRow?.id ?? null;
+  const pairedSince = pairingRow?.created_at ?? null;
+  const firstName = name.trim().split(' ')[0] || 'there';
+  // Mutual concept: her real profile picture shows behind your greeting;
+  // your real profile picture shows behind hers. Local fallback is used only if she hasn't set one.
+  const partnerPhoto = partnerAvatarUrl ?? localPartnerPhoto;
+
+  const hydrate = useCallback(async () => {
+    const cached = await readCachedAccount();
+    if (!cached) return;
+    setUserId(cached.userId);
+    setName(cached.displayName);
+    setMyAvatarPath(cached.avatarPath);
+    setPairingRow(cached.pairing);
+    setPartnerId(cached.partnerId);
+    setPartnerName(cached.partnerName);
+    setPartnerAvatarUrl(cached.partnerAvatarUrl);
+    setHeartbeats(cached.heartbeats);
+    setMemoryCount(cached.memoryCount);
+    setMemoryThumbs(cached.memoryThumbs);
+    setDistKm(cached.distanceKm);
+    setPartnerLastSeen(cached.partnerLastSeen);
+    cacheRef.current = cached;
+    setAccountLoaded(true);
+    try {
+      const [savedHero, savedAdj, savedSeen] = await Promise.all([
+        AsyncStorage.getItem(HERO_PHOTO_KEY(cached.userId)),
+        AsyncStorage.getItem(HERO_ADJUST_KEY(cached.userId)),
+        AsyncStorage.getItem(NOTIF_LAST_SEEN_KEY(cached.userId)),
+      ]);
+      if (savedHero) setLocalPartnerPhoto(savedHero);
+      if (savedSeen) setNotifLastSeenAt(savedSeen);
+      if (savedAdj) {
+        const parsed = JSON.parse(savedAdj) as Partial<HeroPhotoAdjust>;
+        if (typeof parsed.zoom === 'number' && typeof parsed.panX === 'number' && typeof parsed.panY === 'number') {
+          setHeroAdjust({ zoom: parsed.zoom, panX: parsed.panX, panY: parsed.panY });
+        }
+      }
+      if (cached.pairing?.id) {
+        const localMeet = await loadMeetupState(cached.pairing.id);
+        setMeetupState(localMeet);
+      }
+    } catch {
+      // Ignore storage read issue.
     }
   }, []);
 
-  useEffect(() => { void refresh(); }, [refresh]);
-  useEffect(() => { if (typeof invite === 'string') setInviteCode(invite); }, [invite]);
+  const refresh = useCallback(async () => {
+    if (!supabase) { setRefreshing(false); return; }
+    try {
+      const user = await resolveConnectedUser();
+      if (!user) { setRefreshing(false); return; }
+
+      const profile = await loadOrCreateProfile(user);
+      const currentPairing = await loadPairing(user.id).catch(() => null);
+      const pId = currentPairing
+        ? (currentPairing.pairing.user_one === user.id ? currentPairing.pairing.user_two : currentPairing.pairing.user_one)
+        : null;
+
+      const [myAv, pAv, recent, locPoints, memRows] = await Promise.all([
+        getAvatarUrl(profile.avatar_url),
+        getAvatarUrl(currentPairing?.partner.avatar_url),
+        currentPairing ? loadRecentHeartbeats(currentPairing.pairing.id).catch(() => []) : Promise.resolve([]),
+        currentPairing && pId ? loadSharedLocations(user.id, pId).catch(() => []) : Promise.resolve([]),
+        currentPairing ? loadMemories(currentPairing.pairing.id).catch(() => []) : Promise.resolve([]),
+      ]);
+
+      const mine = locPoints.find((p) => p.user_id === user.id);
+      const other = locPoints.find((p) => p.user_id === pId);
+      const computedDist = mine && other ? distanceKm(mine.latitude, mine.longitude, other.latitude, other.longitude) : null;
+      const lastSeen = other?.updated_at ?? null;
+
+      const mediaItems = memRows.filter((m) => m.media_path).slice(0, 3);
+      const settledThumbs = await Promise.allSettled(mediaItems.map((m) => getMemoryUrl(m.media_path!)));
+      const thumbs = settledThumbs
+        .filter((r): r is PromiseFulfilledResult<string> => r.status === 'fulfilled')
+        .map((r) => r.value);
+
+      setUserId(user.id);
+      setName(profile.display_name);
+      setMyAvatarPath(profile.avatar_url);
+      setPairingRow(currentPairing?.pairing ?? null);
+      setPartnerId(pId);
+      setPartnerName(currentPairing?.partner.display_name ?? null);
+      setPartnerAvatarUrl(pAv);
+      setHeartbeats(recent);
+      setMemoryCount(memRows.length);
+      setMemoryThumbs(thumbs);
+      setDistKm(computedDist);
+      setPartnerLastSeen(lastSeen);
+      setOfflineSaved(false);
+      setAccountLoaded(true);
+
+      const savedHero = await AsyncStorage.getItem(HERO_PHOTO_KEY(user.id)).catch(() => null);
+      if (savedHero) setLocalPartnerPhoto(savedHero);
+
+      const nextCache: CachedAccountState = {
+        userId: user.id,
+        email: user.email ?? null,
+        displayName: profile.display_name,
+        avatarPath: profile.avatar_url,
+        avatarUrl: myAv,
+        pairing: currentPairing?.pairing ?? null,
+        partnerId: pId,
+        partnerName: currentPairing?.partner.display_name ?? null,
+        partnerAvatarUrl: pAv,
+        heartbeats: recent,
+        memoryCount: memRows.length,
+        memoryThumbs: thumbs,
+        distanceKm: computedDist,
+        partnerLastSeen: lastSeen,
+        updatedAt: new Date().toISOString(),
+      };
+      cacheRef.current = nextCache;
+      await writeCachedAccount(nextCache);
+
+      if (currentPairing && pId) {
+        void loadMeetupState(currentPairing.pairing.id).then(setMeetupState).catch(() => undefined);
+        void syncForegroundLocationIfAllowed(user.id, pId);
+      }
+    } catch {
+      setOfflineSaved(true);
+    } finally {
+      setRefreshing(false);
+    }
+  }, [syncForegroundLocationIfAllowed]);
 
   useEffect(() => {
-    const animation = Animated.loop(Animated.sequence([
-      Animated.timing(pulse, { toValue: 1.04, duration: 1900, useNativeDriver: true }),
-      Animated.timing(pulse, { toValue: 0.94, duration: 1900, useNativeDriver: true }),
-    ]));
-    animation.start();
-    return () => animation.stop();
-  }, [pulse]);
+    void (async () => {
+      await hydrate();
+      if (cacheRef.current) {
+        // Cached Home is already populated — let it paint one frame under the preloader before fading.
+        requestAnimationFrame(() => markBootReady());
+        await refresh();
+      } else {
+        await refresh();
+        requestAnimationFrame(() => markBootReady());
+      }
+      didMountRef.current = true;
+    })();
+  }, [hydrate, refresh]);
 
   useEffect(() => {
-    const last = heartbeats[0];
-    const latest = last ? `${last.event_type.replaceAll('_', ' ')} · ${new Date(last.created_at).toLocaleDateString()}` : 'A little closer, every day';
-    void updateNearUsWidget(partnerName ?? '', latest).catch((error) => console.warn('NearUs widget update failed', error));
-  }, [partnerName, heartbeats]);
+    return () => {
+      if (sosTimerRef.current) { clearTimeout(sosTimerRef.current); sosTimerRef.current = null; }
+      if (toastTimerRef.current) { clearTimeout(toastTimerRef.current); toastTimerRef.current = null; }
+    };
+  }, []);
+
+  const showToast = useCallback((text: string) => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToastText(text);
+    Animated.timing(toastOpacity, { toValue: 1, duration: 160, useNativeDriver: true }).start();
+    toastTimerRef.current = setTimeout(() => {
+      Animated.timing(toastOpacity, { toValue: 0, duration: 220, useNativeDriver: true }).start(({ finished }) => {
+        if (finished) setToastText(null);
+      });
+    }, 2200);
+  }, [toastOpacity]);
+
+  useFocusEffect(
+    useCallback(() => {
+      if (userId) {
+        void AsyncStorage.getItem(NOTIF_LAST_SEEN_KEY(userId))
+          .then((v) => { if (v) setNotifLastSeenAt(v); })
+          .catch(() => undefined);
+      }
+      if (!didMountRef.current || !userId || !partnerId) return;
+      void loadSharedLocations(userId, partnerId)
+        .then((pts) => applyLocationPoints(userId, partnerId, pts))
+        .catch(() => undefined);
+      if (coupleId) {
+        void loadMeetupState(coupleId).then(setMeetupState).catch(() => undefined);
+        void loadRecentHeartbeats(coupleId).then(setHeartbeats).catch(() => undefined);
+        if (partnerId && supabase) {
+          void supabase
+            .from('profiles')
+            .select('display_name,avatar_url')
+            .eq('id', partnerId)
+            .maybeSingle()
+            .then(async ({ data }) => {
+              if (!data) return;
+              setPartnerName(data.display_name);
+              const nextAv = await getAvatarUrl(data.avatar_url).catch(() => null);
+              setPartnerAvatarUrl(nextAv);
+              if (cacheRef.current) {
+                const updated: CachedAccountState = {
+                  ...cacheRef.current,
+                  partnerName: data.display_name,
+                  partnerAvatarUrl: nextAv,
+                  updatedAt: new Date().toISOString(),
+                };
+                cacheRef.current = updated;
+                void writeCachedAccount(updated);
+              }
+            });
+        }
+        void loadMemories(coupleId)
+          .then(async (memRows) => {
+            setMemoryCount(memRows.length);
+            const mediaItems = memRows.filter((m) => m.media_path).slice(0, 3);
+            const settled = await Promise.allSettled(mediaItems.map((m) => getMemoryUrl(m.media_path!)));
+            const thumbs = settled
+              .filter((r): r is PromiseFulfilledResult<string> => r.status === 'fulfilled')
+              .map((r) => r.value);
+            setMemoryThumbs(thumbs);
+          })
+          .catch(() => undefined);
+      }
+      void syncForegroundLocationIfAllowed(userId, partnerId);
+    }, [userId, partnerId, coupleId, applyLocationPoints, syncForegroundLocationIfAllowed]),
+  );
 
   useEffect(() => {
-    if (!userId) return;
+    if (!userId || !partnerId) return;
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state !== 'active') return;
+      void loadSharedLocations(userId, partnerId)
+        .then((pts) => applyLocationPoints(userId, partnerId, pts))
+        .catch(() => undefined);
+      void syncForegroundLocationIfAllowed(userId, partnerId);
+    });
+    return () => { sub.remove(); };
+  }, [userId, partnerId, applyLocationPoints, syncForegroundLocationIfAllowed]);
+
+  useEffect(() => {
+    if (typeof invite === 'string' && invite.trim()) router.push(CONNECT_ROUTE);
+  }, [invite]);
+
+  useEffect(() => {
+    if (!accountLoaded) return;
     if (!partnerName) {
-      void unregisterPushDevice().catch((error) => console.warn('NearUs device revocation failed', error));
+      if (!offlineSaved) void clearNearUsWidget().catch(() => undefined);
       return;
     }
-    void registerPushDevice().catch((error) => {
-      console.warn('NearUs push registration failed', error);
-    });
-  }, [userId, partnerName]);
+    const last = heartbeats[0];
+    const latest = last ? `${last.event_type.replaceAll('_', ' ')} · ${formatRelativeTime(last.created_at)}` : 'A little closer, every day';
+    void updateNearUsWidget(partnerName, latest).catch(() => undefined);
+    const together = pairedSince ? formatDaysTogether(pairedSince) : '';
+    const distLabel = distKm !== null ? (distKm < 1 ? `${Math.round(distKm * 1000)} m apart` : `${distKm.toFixed(1)} km apart`) : '';
+    void updateNearUsOrbitWidget(distLabel, partnerLastSeen ? `Updated ${formatRelativeTime(partnerLastSeen)}` : latest, together).catch(() => undefined);
+    const metDays = coupleId ? daysSinceLastMet(meetupState.lastMetAt, pairedSince) : null;
+    const metLabel = formatLastMetShort(metDays, meetupState.currentlyTogether);
+    const meetCountText = meetupState.meetCount > 0
+      ? `${meetupState.meetCount} ${meetupState.meetCount === 1 ? 'meet-up' : 'meet-ups'} together`
+      : 'Tap for live QR pass';
+    void updateNearUsLastMetWidget(metLabel, meetCountText, meetupState.currentlyTogether).catch(() => undefined);
+    void updateNearUsEmergencyWidget('Safety ready · tap anytime').catch(() => undefined);
+  }, [accountLoaded, coupleId, partnerName, heartbeats, pairedSince, distKm, partnerLastSeen, offlineSaved, meetupState]);
 
   useEffect(() => {
-    if (!coupleId) return;
+    if (!accountLoaded || !userId || offlineSaved) return;
+    if (!coupleId) { void unregisterPushDevice().catch(() => undefined); return; }
+    void registerPushDevice().catch(() => undefined);
+  }, [accountLoaded, userId, coupleId, offlineSaved]);
+
+  useEffect(() => {
+    if (!coupleId || !supabase) return;
     const refreshMessages = () => loadRecentHeartbeats(coupleId).then(setHeartbeats).catch(() => undefined);
-    const timer = setInterval(refreshMessages, 30_000);
-    return () => clearInterval(timer);
+    const ch = supabase
+      .channel(uniqueChannelName(`home-hb:${coupleId}`))
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'heartbeat_events', filter: `couple_id=eq.${coupleId}` }, () => {
+        void refreshMessages();
+      })
+      .subscribe();
+    return () => { void supabase?.removeChannel(ch); };
   }, [coupleId]);
 
-  async function saveProfile() {
-    if (!supabase || !userId) return;
-    const displayName = name.trim();
-    if (!displayName || displayName.length > 80) return Alert.alert('Check your name', 'Use between 1 and 80 characters.');
-    setBusy(true);
-    try {
-      const { error } = await supabase.from('profiles').update({ display_name: displayName }).eq('id', userId);
-      if (error) throw error;
-      setName(displayName); setSavedName(displayName); Alert.alert('Profile saved', 'Your display name has been updated.');
-    } catch (error) { Alert.alert('Could not save profile', error instanceof Error ? error.message : 'Please try again.'); }
-    finally { setBusy(false); }
-  }
+  useEffect(() => {
+    if (!userId || !partnerId || !supabase) return;
+    const reloadLocations = () => {
+      void loadSharedLocations(userId, partnerId)
+        .then((pts) => applyLocationPoints(userId, partnerId, pts))
+        .catch(() => undefined);
+    };
+    const ch = supabase
+      .channel(uniqueChannelName(`home-loc:${userId}:${partnerId}`))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'location_updates', filter: `user_id=eq.${partnerId}` }, reloadLocations)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'location_updates', filter: `user_id=eq.${userId}` }, reloadLocations)
+      .subscribe();
+    return () => { void supabase?.removeChannel(ch); };
+  }, [userId, partnerId, applyLocationPoints]);
 
-  async function makeInvitation() {
-    setBusy(true);
+  useEffect(() => {
+    if (!userId || !partnerId || !supabase) return;
+    const ch = supabase
+      .channel(uniqueChannelName(`home-partner-profile:${partnerId}`))
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'profiles', filter: `id=eq.${partnerId}` }, (payload) => {
+        const nextRow = payload.new as { display_name?: string; avatar_url?: string | null };
+        if (nextRow.display_name) setPartnerName(nextRow.display_name);
+        if ('avatar_url' in nextRow) {
+          void getAvatarUrl(nextRow.avatar_url)
+            .then((nextAv) => {
+              setPartnerAvatarUrl(nextAv);
+              if (cacheRef.current) {
+                const updated: CachedAccountState = {
+                  ...cacheRef.current,
+                  partnerName: nextRow.display_name ?? cacheRef.current.partnerName,
+                  partnerAvatarUrl: nextAv,
+                  updatedAt: new Date().toISOString(),
+                };
+                cacheRef.current = updated;
+                void writeCachedAccount(updated);
+              }
+            })
+            .catch(() => undefined);
+        }
+      })
+      .subscribe();
+    return () => { void supabase?.removeChannel(ch); };
+  }, [userId, partnerId]);
+
+  const pickMyProfilePhoto = async () => {
+    if (!userId) return;
+    tapHaptic();
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      Alert.alert('Photo permission needed', 'Allow photo access in device settings to update your profile picture.');
+      return;
+    }
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      allowsEditing: true,
+      aspect: [1, 1],
+      quality: 0.85,
+    });
+    if (result.canceled || !result.assets[0]?.uri) return;
     try {
-      const created = await createInvitation();
-      if (!created) throw new Error('The server did not return an invitation code.');
-      setInvitation(created);
+      const nextPath = await uploadProfileAvatar(userId, myAvatarPath, result.assets[0]);
+      setMyAvatarPath(nextPath);
+      successHaptic();
+      showToast(`Updated · ${partnerName ?? 'your partner'} sees this`);
+      void refresh();
     } catch (error) {
-      Alert.alert('Could not create invitation', error instanceof Error ? error.message : 'Please try again.');
-    } finally { setBusy(false); }
-  }
+      Alert.alert('Could not update photo', error instanceof Error ? error.message : 'Please try again.');
+    }
+  };
 
-  async function joinWithCode() {
-    const code = inviteCode.trim().toLowerCase();
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}$/.test(code)) return Alert.alert('Check the code', 'Enter the invitation code in the format 12345678-abcd-1234.');
-    setBusy(true);
-    try {
-      await acceptInvitation(code);
-      setInviteCode('');
-      setInvitation(null);
-      await refresh();
-      Alert.alert('You’re paired', 'Your partner’s profile is now visible in NearUs.');
-    } catch (error) {
-      Alert.alert('Could not accept invitation', error instanceof Error ? error.message : 'Please check the code and try again.');
-    } finally { setBusy(false); }
-  }
+  const pickHeroPhoto = async () => {
+    if (!userId) return;
+    tapHaptic();
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      Alert.alert('Photo permission needed', 'Allow photo access in device settings to pick a fallback photo.');
+      return;
+    }
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      allowsEditing: false,
+      quality: 0.9,
+    });
+    if (result.canceled || !result.assets[0]?.uri) return;
+    const asset = result.assets[0];
+    if (asset.width && asset.height) {
+      setPhotoNat({ w: asset.width, h: asset.height });
+    }
+    setLocalPartnerPhoto(asset.uri);
+    setHeroAdjust(DEFAULT_HERO_ADJUST);
+    await AsyncStorage.multiSet([
+      [HERO_PHOTO_KEY(userId), asset.uri],
+      [HERO_ADJUST_KEY(userId), JSON.stringify(DEFAULT_HERO_ADJUST)],
+    ]).catch(() => undefined);
+    successHaptic();
+  };
 
-  async function declineInvitation() {
-    const code = inviteCode.trim().toLowerCase();
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}$/.test(code)) return Alert.alert('Check the code', 'Enter the invitation code you want to decline.');
-    setBusy(true);
-    try {
-      await rejectInvitation(code);
-      setInviteCode('');
-      Alert.alert('Invitation declined', 'That code can no longer be used.');
-    } catch (error) {
-      Alert.alert('Could not decline invitation', error instanceof Error ? error.message : 'Please check the code and try again.');
-    } finally { setBusy(false); }
-  }
+  const saveHeroAdjust = async (next: HeroPhotoAdjust) => {
+    setHeroAdjust(next);
+    if (userId) {
+      await AsyncStorage.setItem(HERO_ADJUST_KEY(userId), JSON.stringify(next)).catch(() => undefined);
+    }
+    successHaptic();
+  };
 
-  async function sendConnectionMessage(kind: HeartbeatType, message?: string) {
-    if (kind === 'custom' && !message?.trim()) return Alert.alert('Write a message', 'Custom messages can be up to 240 characters.');
-    setBusy(true);
+  const handleHeroPhotoMenu = () => {
+    if (!partnerPhoto) {
+      Alert.alert(
+        'Greeting photo',
+        partnerName
+          ? `Your profile photo shows behind ${partnerName}’s greeting, and theirs shows behind yours.`
+          : 'Upload your profile photo so your partner sees it behind their greeting.',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Fallback photo', onPress: () => void pickHeroPhoto() },
+          { text: 'My profile photo', onPress: () => void pickMyProfilePhoto() },
+        ],
+      );
+      return;
+    }
+    if (partnerAvatarUrl) {
+      Alert.alert(
+        `${partnerName ?? 'Partner'}’s profile photo`,
+        'Adjust how this photo sits behind your greeting, or update your own profile photo for theirs.',
+        [
+          { text: 'Adjust view', onPress: () => setAdjustOpen(true) },
+          { text: 'Update my photo', onPress: () => void pickMyProfilePhoto() },
+          { text: 'Cancel', style: 'cancel' },
+        ],
+      );
+      return;
+    }
+    Alert.alert(
+      'Greeting photo',
+      'Adjust framing, change the fallback photo, or update your profile photo for your partner.',
+      [
+        { text: 'Adjust view', onPress: () => setAdjustOpen(true) },
+        { text: 'Update my photo', onPress: () => void pickMyProfilePhoto() },
+        { text: 'Change fallback', onPress: () => void pickHeroPhoto() },
+        {
+          text: 'Reset fallback', style: 'destructive', onPress: () => {
+            setLocalPartnerPhoto(null);
+            setHeroAdjust(DEFAULT_HERO_ADJUST);
+            if (userId) {
+              void AsyncStorage.multiRemove([HERO_PHOTO_KEY(userId), HERO_ADJUST_KEY(userId)]).catch(() => undefined);
+            }
+          },
+        },
+        { text: 'Cancel', style: 'cancel' },
+      ],
+    );
+  };
+
+  async function sendQuick(type: HeartbeatType, message?: string) {
+    if (!coupleId) { router.push(CONNECT_ROUTE); return; }
+    tapHaptic();
+    if (type === 'custom') setSendingNote(true);
+    else setSendingType(type);
     try {
-      const { delivery } = await sendHeartbeat(kind, message?.trim());
-      setCustomMessage('');
-      let historyFailed = false;
-      if (coupleId) {
-        try { setHeartbeats(await loadRecentHeartbeats(coupleId)); }
-        catch { historyFailed = true; }
+      const { delivery } = await sendHeartbeat(type, message?.trim());
+      successHaptic();
+      const shortLabel = type === 'custom'
+        ? 'note'
+        : (QUICK_ORBS.find((q) => q.type === type)?.label.replace('\n', ' ') ?? 'moment');
+      if (delivery?.suppressed === 'quiet_hours') {
+        showToast(`Saved ${shortLabel} · quiet hours`);
+      } else if (delivery?.delivery_error) {
+        showToast(`Saved ${shortLabel} · push delayed`);
+      } else {
+        showToast(`Sent ${shortLabel} to ${partnerName ?? 'your partner'}`);
       }
-      if (delivery.delivery_error) {
-        Alert.alert('Message saved', `The push could not be confirmed: ${delivery.delivery_error}`);
-      } else if (delivery.sent === 0) {
-        const reason = delivery.suppressed === 'no_registered_devices'
-          ? 'Your partner has not registered a push enabled device yet.'
-          : delivery.suppressed === 'disabled'
-            ? 'Your partner has disabled heartbeat notifications.'
-            : delivery.suppressed === 'quiet_hours'
-              ? 'Your partner has quiet hours enabled. The message is saved and no push was sent.'
-            : 'The push provider did not confirm delivery.';
-        Alert.alert('Message saved', `${reason} Your message is still in the recent list.`);
-      } else if (historyFailed) Alert.alert('Message sent', 'The message was saved, but the recent list could not refresh.');
+      if (type === 'custom') {
+        setCustomNote('');
+        setMomentOpen(false);
+      }
+      const updated = await loadRecentHeartbeats(coupleId).catch(() => null);
+      if (updated) setHeartbeats(updated);
     } catch (error) {
-      Alert.alert('Could not send message', error instanceof Error ? error.message : 'Please try again.');
-    } finally { setBusy(false); }
+      Alert.alert('Could not send', error instanceof Error ? error.message : 'Please try again.');
+    } finally {
+      setSendingType(null);
+      setSendingNote(false);
+    }
   }
 
-  function confirmUnpair() {
-    Alert.alert('End pairing?', 'This immediately ends shared access for both accounts. Either person can create a new invitation later.', [
-      { text: 'Keep pairing', style: 'cancel' },
-      { text: 'End pairing', style: 'destructive', onPress: async () => {
-        setBusy(true);
-        try { await endPairing(); setPartnerName(null); setCoupleId(null); setHeartbeats([]); setInvitation(null); }
-        catch (error) { Alert.alert('Could not end pairing', error instanceof Error ? error.message : 'Please try again.'); }
-        finally { setBusy(false); }
-      } },
-    ]);
-  }
+  const startSosHold = () => {
+    sosTriggeredRef.current = false;
+    setSosHolding(true);
+    tapHaptic();
+    Animated.timing(sosFill, { toValue: 1, duration: 700, easing: Easing.linear, useNativeDriver: false }).start();
+    sosTimerRef.current = setTimeout(() => {
+      sosTriggeredRef.current = true;
+      setSosHolding(false);
+      warningHaptic();
+      sosFill.setValue(0);
+      router.push('/emergency');
+    }, 700);
+  };
 
-  async function signOut() {
-    if (!supabase) return;
-    try {
-      await setWidgetDetailsEnabled(false);
-      await unregisterPushDevice();
-      const { error } = await supabase.auth.signOut();
-      if (error) Alert.alert('Could not sign out', error.message);
-      else router.replace('/(auth)/sign-in');
-    } catch (error) { Alert.alert('Could not sign out', error instanceof Error ? error.message : 'Reconnect to the internet and try again.'); }
-  }
+  const endSosHold = () => {
+    if (sosTimerRef.current) { clearTimeout(sosTimerRef.current); sosTimerRef.current = null; }
+    setSosHolding(false);
+    sosFill.stopAnimation();
+    Animated.timing(sosFill, { toValue: 0, duration: 150, useNativeDriver: false }).start();
+    if (!sosTriggeredRef.current) router.push('/emergency');
+  };
+
+  const lastMetDays = coupleId ? daysSinceLastMet(meetupState.lastMetAt, pairedSince) : null;
+  const lastMetLabel = formatLastMetShort(lastMetDays, meetupState.currentlyTogether);
+  const distText = distKm !== null ? formatOrbitDistance(distKm) : null;
+  const partnerTimeText = partnerLastSeen
+    ? new Date(partnerLastSeen).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    : null;
+  const partnerLocStale = partnerLastSeen ? isLocationStale(partnerLastSeen, 15) : false;
+
+  const hasLiveOrbit = !!(partnerName && distText);
+  const orbitPrimaryLabel = hasLiveOrbit ? distText! : 'Orbit';
+  const orbitSecondaryLabel = hasLiveOrbit
+    ? partnerLastSeen
+      ? partnerLocStale
+        ? `Seen · ${formatRelativeTime(partnerLastSeen)}`
+        : `Last seen · ${partnerTimeText}`
+      : 'Live distance'
+    : partnerName
+      ? 'Tap to share Orbit'
+      : 'Not paired';
+  const hasUnreadFromPartner = !!(
+    heartbeats[0] &&
+    partnerId &&
+    heartbeats[0].sender_id === partnerId &&
+    (!notifLastSeenAt || new Date(heartbeats[0].created_at).getTime() > new Date(notifLastSeenAt).getTime())
+  );
+  const orbSize = Math.min(Math.floor((width - 40 - 5 * 8) / 6), 50);
+
+  const topSafePad = Math.max(insets.top + 8, 16);
+  // Top-anchored cover geometry: fills edge-to-edge starting from the TOP of the original photo.
+  const topAnchoredStyle = computeHeroImageStyle(photoNat, heroBox, heroAdjust);
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={[styles.content, { paddingHorizontal: horizontalPadding }]} keyboardShouldPersistTaps="handled">
-      <View style={[styles.page, width > 760 && styles.widePage]}>
-      <View style={styles.top}><View><Text style={styles.kicker}>YOUR PRIVATE SPACE</Text><Text style={styles.brand}>NearUs<Text style={styles.brandDot}>.</Text></Text></View><Pressable style={styles.signOut} onPress={signOut} accessibilityRole="button"><Text style={styles.action}>Sign out</Text></Pressable></View>
-      {loading ? <ActivityIndicator style={styles.loader} color={colors.accent} /> : <>
-        <View style={styles.hero}>
-          <Animated.View style={[styles.orbit, { transform: [{ scale: pulse }] }]}><View style={styles.orbitRing}><View style={styles.orbitDot} /></View><View style={styles.orbitDotSmall} /></Animated.View>
-          <Text style={styles.heroKicker}>{partnerName ? 'CONNECTED, ON YOUR TERMS' : 'A SPACE THAT BELONGS TO YOU'}</Text>
-          <Text style={styles.greeting}>You’re here{name ? `, ${name}` : ''}.</Text>
-          <Text style={styles.message}>{partnerName ? `A quiet little space for you and ${partnerName}. Private by choice, close by heart.` : 'Your private space is ready. Invite someone only when you both choose to.'}</Text>
-          <View style={styles.privacyPill}><View style={styles.statusDot} /><Text style={styles.privacyText}>PRIVATE BY DEFAULT</Text></View>
-        </View>
+    <View style={styles.root}>
+      <ModernRefreshScroll
+        style={styles.screen}
+        contentContainerStyle={[
+          styles.content,
+          { paddingTop: 0, paddingBottom: Math.max(insets.bottom + 8, 14) + 84 },
+        ]}
+        showsVerticalScrollIndicator={false}
+        refreshing={refreshing}
+        onRefresh={() => { setRefreshing(true); void refresh(); }}
+      >
+        {/* 1 + 2 + 3. Full-Bleed Hero extending to VERY top edge (behind status bar + header + greeting) */}
+        <View
+          style={[styles.heroFull, { paddingTop: topSafePad }]}
+          onLayout={(e) => {
+            const { width: lw, height: lh } = e.nativeEvent.layout;
+            if (lw > 0 && lh > 0) setHeroBox({ w: lw, h: lh });
+          }}
+        >
+          {partnerPhoto ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Change greeting photo"
+              onPress={handleHeroPhotoMenu}
+              style={StyleSheet.absoluteFill}
+            >
+              <Image
+                source={{ uri: partnerPhoto }}
+                style={topAnchoredStyle}
+                resizeMode="cover"
+                onLoad={(e) => {
+                  const src = e.nativeEvent.source;
+                  if (src?.width && src?.height) setPhotoNat({ w: src.width, h: src.height });
+                }}
+                onError={() => {
+                  // If a cached signed URL expired (>1h), drop it so fallback or refresh takes over cleanly.
+                  if (partnerAvatarUrl && partnerPhoto === partnerAvatarUrl) {
+                    setPartnerAvatarUrl(null);
+                  }
+                }}
+              />
+              <Svg style={StyleSheet.absoluteFill} width="100%" height="100%" pointerEvents="none">
+                <Defs>
+                  <LinearGradient id="heroLeftFade" x1="0%" y1="50%" x2="72%" y2="50%">
+                    <Stop offset="0%" stopColor="#09100F" stopOpacity="0.92" />
+                    <Stop offset="40%" stopColor="#09100F" stopOpacity="0.62" />
+                    <Stop offset="76%" stopColor="#09100F" stopOpacity="0.14" />
+                    <Stop offset="100%" stopColor="#09100F" stopOpacity="0" />
+                  </LinearGradient>
+                  <LinearGradient id="heroTopFade" x1="50%" y1="0%" x2="50%" y2="30%">
+                    <Stop offset="0%" stopColor="#09100F" stopOpacity="0.58" />
+                    <Stop offset="65%" stopColor="#09100F" stopOpacity="0.20" />
+                    <Stop offset="100%" stopColor="#09100F" stopOpacity="0" />
+                  </LinearGradient>
+                  <LinearGradient id="heroBottomFade" x1="50%" y1="56%" x2="50%" y2="100%">
+                    <Stop offset="0%" stopColor="#09100F" stopOpacity="0" />
+                    <Stop offset="68%" stopColor="#09100F" stopOpacity="0.72" />
+                    <Stop offset="100%" stopColor="#09100F" stopOpacity="1" />
+                  </LinearGradient>
+                </Defs>
+                <Rect x="0" y="0" width="100%" height="100%" fill="url(#heroLeftFade)" />
+                <Rect x="0" y="0" width="100%" height="100%" fill="url(#heroTopFade)" />
+                <Rect x="0" y="0" width="100%" height="100%" fill="url(#heroBottomFade)" />
+              </Svg>
+            </Pressable>
+          ) : null}
 
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Your profile</Text>
-          <Text style={styles.label}>Display name</Text>
-          <TextInput value={name} onChangeText={setName} maxLength={80} accessibilityLabel="Display name" style={styles.input} returnKeyType="done" />
-          <ActionButton label="Save profile" onPress={saveProfile} disabled={busy || name.trim() === savedName} loading={busy && name.trim() !== savedName} />
-        </View>
-
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Your connection</Text>
-          {partnerName ? <>
-            <View style={styles.pairedRow}><View style={styles.statusDot} /><Text style={styles.cardBody}>Paired with {partnerName}</Text></View>
-            <ActionButton label="End pairing" onPress={confirmUnpair} quiet disabled={busy} />
-          </> : <>
-            <Text style={styles.cardBody}>Pairing takes two people. Share a short lived code with someone you trust, or enter the code they shared with you.</Text>
-            <ActionButton label="Create invitation code" onPress={makeInvitation} disabled={busy} loading={busy} />
-            {invitation ? <View style={styles.codeBox}>
-              <Text style={styles.codeLabel}>Share this code privately · expires in 24 hours</Text>
-              <Text selectable style={styles.code}>{invitation.invitation_code}</Text>
-              <Text style={styles.expiry}>Expires {new Date(invitation.invitation_expires_at).toLocaleString()}</Text>
-              <Pressable accessibilityRole="button" onPress={() => Share.share({ message: `Join me on NearUs with this invitation code: ${invitation.invitation_code}. It expires ${new Date(invitation.invitation_expires_at).toLocaleString()}. Open ${`nearus://join?code=${encodeURIComponent(invitation.invitation_code)}`}` })}><Text style={styles.action}>Share invitation</Text></Pressable>
-            </View> : null}
-            <View style={styles.divider} />
-            <Text style={styles.label}>Have an invitation?</Text>
-            <TextInput value={inviteCode} onChangeText={setInviteCode} placeholder="12345678-abcd-1234" placeholderTextColor={colors.textMuted} autoCapitalize="none" autoCorrect={false} maxLength={18} accessibilityLabel="Invitation code" style={styles.input} />
-            <View style={styles.codeActions}>
-              <ActionButton label="Accept invitation" onPress={joinWithCode} disabled={busy || !inviteCode.trim()} loading={busy && !!inviteCode.trim()} quiet />
-              <Pressable accessibilityRole="button" disabled={busy || !inviteCode.trim()} onPress={declineInvitation} style={styles.declineButton}>
-                <Text style={[styles.declineText, (!inviteCode.trim() || busy) && styles.disabledText]}>Decline</Text>
-              </Pressable>
+          {/* 1. Minimal Brand Header overlaid cleanly at top */}
+          <View style={styles.topBar}>
+            <View style={styles.brandGroup}>
+              <NearUsLogo size={28} />
+              <Text style={styles.brandText}>NearUs</Text>
             </View>
-          </>}
+            <View style={styles.topIcons}>
+              <ScalePressable
+                accessibilityRole="button"
+                accessibilityLabel="Notifications"
+                onPress={() => router.push(NOTIFICATIONS_ROUTE)}
+                style={styles.iconBtn}
+              >
+                <Ionicons name="notifications-outline" size={19} color={colors.text} />
+                {hasUnreadFromPartner ? <View style={styles.notifDot} /> : null}
+              </ScalePressable>
+              <ScalePressable
+                accessibilityRole="button"
+                accessibilityLabel="Settings"
+                onPress={() => router.push('/(tabs)/settings')}
+                style={styles.iconBtn}
+              >
+                <Ionicons name="settings-outline" size={19} color={colors.text} />
+              </ScalePressable>
+            </View>
+          </View>
+
+          {/* Partner Status + Orbit Pill overlaid at top */}
+          <View style={styles.statusStrip}>
+            <Pressable accessibilityRole="button" onPress={() => router.push(CONNECT_ROUTE)} style={styles.partnerBadge}>
+              <View style={styles.avatarWrap}>
+                {partnerPhoto ? (
+                  <Image source={{ uri: partnerPhoto }} style={styles.stripAvatar} />
+                ) : (
+                  <View style={styles.stripAvatarFallback}>
+                    <Ionicons name="person-outline" size={18} color={colors.textMuted} />
+                  </View>
+                )}
+                <View style={[styles.onlineDot, !partnerName && styles.offlineDot]} />
+              </View>
+              <View style={styles.flex}>
+                <Text style={styles.stripName} numberOfLines={1}>{partnerName ?? 'Not paired'}</Text>
+                <Text style={[styles.stripStatus, !partnerName && styles.stripStatusMuted]}>
+                  {offlineSaved ? 'Saved offline' : partnerName ? 'Connected' : 'Tap to pair'}
+                </Text>
+              </View>
+            </Pressable>
+
+            <ScalePressable
+              accessibilityRole="button"
+              accessibilityLabel={`Open Orbit. ${orbitPrimaryLabel}. ${orbitSecondaryLabel}`}
+              onPress={() => router.push('/(tabs)/orbit')}
+              containerStyle={[styles.orbitWrap, { maxWidth: Math.round(width * 0.52) }]}
+              style={styles.orbitPill}
+            >
+              <NavIcon
+                name="orbit"
+                size={16}
+                color={colors.accent}
+                active={hasLiveOrbit}
+                cutoutColor="#0D1817"
+              />
+              <View style={styles.orbitTextCol}>
+                <Text style={styles.orbitVal} numberOfLines={1}>{orbitPrimaryLabel}</Text>
+                <Text style={styles.orbitSub} numberOfLines={1}>{orbitSecondaryLabel}</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={13} color={colors.textSubtle} />
+            </ScalePressable>
+          </View>
+
+          {/* Compact, cleanly aligned greeting with sleek dotted name style */}
+          <View style={styles.heroBottomRow} pointerEvents="box-none">
+            <View style={styles.heroCopy} pointerEvents="none">
+              <Text style={styles.heroGreet}>{getTimeGreeting()},</Text>
+              <DotMatrixText text={firstName} color={colors.text} dotSize={3.1} maxWidth={Math.min(width * 0.50, 180)} />
+              <Text style={styles.heroTagline}>Even miles apart,{'\n'}you’re close.</Text>
+            </View>
+
+            {partnerPhoto ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Change partner photo"
+                onPress={handleHeroPhotoMenu}
+                style={styles.heroEditBadge}
+                hitSlop={10}
+              >
+                <Ionicons name="camera-outline" size={15} color={colors.text} />
+              </Pressable>
+            ) : (
+              <ScalePressable
+                accessibilityRole="button"
+                accessibilityLabel="Add partner photo"
+                onPress={() => void pickHeroPhoto()}
+                style={styles.heroPhotoSlot}
+              >
+                <Ionicons name="camera-outline" size={22} color={colors.textMuted} />
+                <Text style={styles.heroPhotoLabel}>Add photo</Text>
+              </ScalePressable>
+            )}
+          </View>
         </View>
 
-        {partnerName && coupleId ? <View style={styles.card}>
-          <Text style={styles.cardTitle}>Send a little closeness</Text>
-          <Text style={styles.cardBody}>A small note with no reply expected.</Text>
-          <View style={styles.heartbeatGrid}>
-            <HeartButton label="Thinking of you" icon="♡" onPress={() => sendConnectionMessage('thinking_of_you')} disabled={busy} />
-            <HeartButton label="Sending a hug" icon="〰" onPress={() => sendConnectionMessage('hug')} disabled={busy} />
-            <HeartButton label="Sending a kiss" icon="♥" onPress={() => sendConnectionMessage('kiss')} disabled={busy} />
-            <HeartButton label="Good morning" icon="☀" onPress={() => sendConnectionMessage('good_morning')} disabled={busy} />
-            <HeartButton label="Good night" icon="☾" onPress={() => sendConnectionMessage('good_night')} disabled={busy} />
-            <HeartButton label="Missing you" icon="♡" onPress={() => sendConnectionMessage('missing_you')} disabled={busy} />
+        {/* 4. A little moment (or warm living Pairing Bond banner when unpaired) */}
+        {!coupleId && accountLoaded ? (
+          <ScalePressable
+            accessibilityRole="button"
+            accessibilityLabel="Pair with your partner"
+            onPress={() => { tapHaptic(); router.push(CONNECT_ROUTE); }}
+            style={styles.unpairedBanner}
+          >
+            <PairingBond mode="idle" compact caption="" />
+            <Text style={styles.unpairedTitle}>Waiting for your person</Text>
+            <Text style={styles.unpairedSub}>Tap to create a private code or scan their QR</Text>
+          </ScalePressable>
+        ) : (
+          <ScalePressable
+            accessibilityRole="button"
+            accessibilityLabel="Send a little moment"
+            onPress={() => {
+              tapHaptic();
+              if (!coupleId) router.push(CONNECT_ROUTE);
+              else setMomentOpen(true);
+            }}
+            style={styles.momentCard}
+          >
+            <View style={styles.momentIcon}>
+              <Ionicons name="heart" size={18} color={colors.accent} />
+            </View>
+            <View style={styles.flex}>
+              <Text style={styles.rowTitle}>A little moment</Text>
+              <Text style={styles.rowSub}>{partnerName ? 'Send a note or gentle love' : 'Pair to start sharing'}</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={colors.textSubtle} />
+          </ScalePressable>
+        )}
+
+        {/* 5. 6 Quick Affection Circles */}
+        <View style={styles.orbRow}>
+          {QUICK_ORBS.map((item) => {
+            const active = sendingType === item.type;
+            return (
+              <ScalePressable
+                key={item.type}
+                accessibilityRole="button"
+                accessibilityLabel={item.label.replace('\n', ' ')}
+                disabled={sendingType !== null}
+                onPress={() => void sendQuick(item.type)}
+                containerStyle={styles.orbFlex}
+                style={styles.orbItem}
+              >
+                <View
+                  style={[
+                    styles.orbCircle,
+                    { width: orbSize, height: orbSize, borderRadius: orbSize / 2, borderColor: item.ring },
+                    item.type === 'thinking_of_you' && styles.orbPrimary,
+                    active && styles.orbSending,
+                  ]}
+                >
+                  <AffectionIcon type={item.type} size={Math.round(orbSize * 0.48)} color={item.tint} />
+                </View>
+                <Text style={styles.orbLabel} numberOfLines={2}>{item.label}</Text>
+              </ScalePressable>
+            );
+          })}
+        </View>
+
+        {/* 6. Our Memories */}
+        <ScalePressable
+          accessibilityRole="button"
+          accessibilityLabel="Open Our Memories"
+          onPress={() => { tapHaptic(); router.push('/(tabs)/memories'); }}
+          style={styles.memoriesCard}
+        >
+          <View style={styles.memIcon}>
+            <Ionicons name="images-outline" size={20} color={colors.accent} />
           </View>
-          <TextInput value={customMessage} onChangeText={setCustomMessage} maxLength={240} accessibilityLabel="Custom affection message" placeholder="Write a little note…" placeholderTextColor={colors.textMuted} style={styles.input} />
-          <ActionButton label="Send custom note" onPress={() => sendConnectionMessage('custom', customMessage)} disabled={busy || !customMessage.trim()} quiet />
-          {heartbeats.length ? <View style={styles.recentList}>
-            <Text style={styles.label}>Recent messages</Text>
-            {heartbeats.slice(0, 4).map((event) => {
-              const fromMe = event.sender_id === userId;
-              const wording = event.event_type === 'thinking_of_you' ? 'is thinking of you' : event.event_type === 'hug' ? 'sent a hug' : event.event_type === 'kiss' ? 'sent a kiss' : event.event_type === 'good_morning' ? 'said good morning' : event.event_type === 'good_night' ? 'said good night' : event.event_type === 'missing_you' ? 'misses you' : event.message ?? 'sent a note';
-              return <View key={event.id} style={styles.recentRow}>
-                <Text style={styles.recentText}>{event.event_type === 'custom' ? `${fromMe ? 'You' : partnerName}: ${wording}` : fromMe ? `You ${wording}` : `${partnerName} ${wording}`}</Text>
-                <Text style={styles.recentTime}>{new Date(event.created_at).toLocaleDateString()}</Text>
-              </View>;
+          <View style={styles.flex}>
+            <Text style={styles.rowTitle}>Our Memories</Text>
+            <Text style={styles.rowSub}>
+              {memoryCount === 1 ? '1 moment together' : `${memoryCount} moments together`}
+            </Text>
+          </View>
+          <View style={styles.fanStack}>
+            {[0, 1, 2].map((idx) => {
+              const uri = memoryThumbs[idx];
+              const rot = idx === 0 ? '-7deg' : idx === 1 ? '0deg' : '7deg';
+              return (
+                <View
+                  key={idx}
+                  style={[
+                    styles.fanFrame,
+                    { left: idx * 20, zIndex: idx === 1 ? 3 : idx === 0 ? 2 : 1, transform: [{ rotate: rot }] },
+                  ]}
+                >
+                  {uri ? (
+                    <Image source={{ uri }} style={styles.fanImg} resizeMode="cover" />
+                  ) : (
+                    <View style={styles.fanEmpty}>
+                      <Ionicons name="image-outline" size={12} color={colors.textSubtle} />
+                    </View>
+                  )}
+                </View>
+              );
             })}
-          </View> : null}
-        </View> : null}
+          </View>
+        </ScalePressable>
 
-        <Pressable accessibilityRole="button" onPress={() => router.push('/emergency')} style={styles.emergencyButton}><Text style={styles.emergencyText}>Emergency · Open safety controls</Text></Pressable>
+        {/* 7. Balanced 50/50 Dual Row: Together + Emergency SOS */}
+        <View style={styles.dualRow}>
+          <ScalePressable
+            accessibilityRole="button"
+            accessibilityLabel={`Last met ${lastMetLabel}. Tap to open Meet-up.`}
+            onPress={() => { tapHaptic(); router.push(MEETUP_ROUTE); }}
+            containerStyle={styles.flex}
+            style={styles.togetherCard}
+          >
+            <View style={styles.dualTop}>
+              <Ionicons
+                name={meetupState.currentlyTogether ? 'heart' : 'calendar-outline'}
+                size={15}
+                color={meetupState.currentlyTogether ? colors.accent : colors.textMuted}
+              />
+              <Text style={styles.dualLabel}>Last met</Text>
+            </View>
+            <Text style={styles.togetherDays} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
+              {lastMetLabel}
+            </Text>
+          </ScalePressable>
 
-        <Text style={styles.privacy}>Location and other sensitive sharing stay off until you choose to enable them.</Text>
-      </>}
-      </View>
-    </ScrollView>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Emergency SOS. Hold to activate."
+            onPressIn={startSosHold}
+            onPressOut={endSosHold}
+            style={[styles.flex, styles.sosCard]}
+          >
+            <Animated.View
+              style={[
+                styles.sosProgress,
+                { width: sosFill.interpolate({ inputRange: [0, 1], outputRange: ['0%', '100%'] }) },
+              ]}
+            />
+            <View style={styles.dualTop}>
+              <Ionicons name="shield-outline" size={16} color={colors.dangerText} />
+              <Text style={styles.sosTitle} numberOfLines={1}>
+                {sosHolding ? 'Keep holding…' : 'Emergency SOS'}
+              </Text>
+            </View>
+            <Text style={styles.sosSub} numberOfLines={1}>Hold to activate</Text>
+          </Pressable>
+        </View>
+      </ModernRefreshScroll>
+
+      {/* Minimal non-blocking confirmation toast */}
+      {toastText ? (
+        <Animated.View
+          pointerEvents="none"
+          style={[styles.toastWrap, { bottom: Math.max(insets.bottom + 8, 14) + 78, opacity: toastOpacity }]}
+        >
+          <View style={styles.toastPill}>
+            <Ionicons name="checkmark-circle" size={15} color={colors.accent} />
+            <Text style={styles.toastText} numberOfLines={1}>{toastText}</Text>
+          </View>
+        </Animated.View>
+      ) : null}
+
+      {/* Minimal Custom Note Modal */}
+      <Modal visible={momentOpen} transparent animationType="fade" onRequestClose={() => setMomentOpen(false)}>
+        <KeyboardAvoidingView style={styles.modalBackdrop} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={() => setMomentOpen(false)} />
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>A little moment</Text>
+            <Text style={styles.modalSub}>Send a gentle note to {partnerName ?? 'your partner'}.</Text>
+            <FocusInput
+              value={customNote}
+              onChangeText={setCustomNote}
+              multiline
+              maxLength={240}
+              placeholder="Write something sweet…"
+              accessibilityLabel="Custom affection message"
+              autoFocus
+            />
+            <ModernButton
+              label="Send note"
+              icon="paper-plane-outline"
+              variant="primary"
+              loading={sendingNote}
+              disabled={sendingNote || !customNote.trim()}
+              onPress={() => void sendQuick('custom', customNote)}
+            />
+            <ModernButton label="Cancel" variant="ghost" onPress={() => setMomentOpen(false)} />
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      {partnerPhoto ? (
+        <HeroPhotoAdjustModal
+          visible={adjustOpen}
+          uri={partnerPhoto}
+          initialAdjust={heroAdjust}
+          previewHeight={heroBox.h}
+          greetingText={getTimeGreeting()}
+          firstName={firstName}
+          onClose={() => setAdjustOpen(false)}
+          onSave={(next) => void saveHeroAdjust(next)}
+        />
+      ) : null}
+    </View>
   );
 }
 
-function HeartButton({ label, icon, onPress, disabled }: { label: string; icon: string; onPress: () => void; disabled: boolean }) {
-  return <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.heartButton, disabled && styles.disabled, pressed && styles.pressed]}>
-    <Text style={styles.heartIcon}>{icon}</Text><Text style={styles.heartLabel}>{label}</Text>
-  </Pressable>;
-}
-
-function ActionButton({ label, onPress, quiet = false, disabled = false, loading = false }: { label: string; onPress: () => void; quiet?: boolean; disabled?: boolean; loading?: boolean }) {
-  return <Pressable accessibilityRole="button" disabled={disabled || loading} onPress={onPress} style={({ pressed }) => [styles.button, quiet && styles.quietButton, (disabled || loading) && styles.disabled, pressed && styles.pressed]}>
-    {loading ? <ActivityIndicator color={quiet ? colors.accent : colors.background} /> : <Text style={[styles.buttonText, quiet && styles.quietText]}>{label}</Text>}
-  </Pressable>;
-}
-
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: colors.background },
-  content: { paddingTop: 18, paddingBottom: 36 },
-  page: { width: '100%', alignSelf: 'center' },
-  widePage: { maxWidth: 660 },
-  top: { minHeight: 58, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 },
-  kicker: { color: colors.textMuted, fontSize: 10, fontWeight: '700', letterSpacing: 1.4, marginBottom: 3 },
-  brand: { color: colors.text, fontSize: 25, fontWeight: '800', letterSpacing: -0.5 },
-  brandDot: { color: colors.lime },
-  signOut: { paddingVertical: 10, paddingHorizontal: 14, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
-  action: { color: colors.accent, fontSize: 14, fontWeight: '600' },
-  loader: { marginTop: 120 },
-  hero: { alignItems: 'center', paddingTop: 26, paddingBottom: 25, paddingHorizontal: 18, backgroundColor: colors.surface, borderRadius: 30, borderWidth: 1, borderColor: colors.border, marginTop: 14, overflow: 'hidden' },
-  orbit: { width: 88, height: 88, borderRadius: 44, borderWidth: 1, borderColor: colors.accentDeep, alignItems: 'center', justifyContent: 'center', marginBottom: 17, backgroundColor: colors.input },
-  orbitRing: { width: 52, height: 52, borderRadius: 26, borderWidth: 1, borderColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
-  orbitDot: { width: 22, height: 22, borderRadius: 11, backgroundColor: colors.lime },
-  orbitDotSmall: { position: 'absolute', right: 8, top: 11, width: 12, height: 12, borderRadius: 6, backgroundColor: colors.accent },
-  heroKicker: { color: colors.accent, fontSize: 10, fontWeight: '700', letterSpacing: 1.5, marginBottom: 7 },
-  greeting: { color: colors.text, fontSize: 28, fontWeight: '700', textAlign: 'center', letterSpacing: -0.6 },
-  message: { color: colors.textMuted, fontSize: 14, lineHeight: 21, textAlign: 'center', maxWidth: 360, marginTop: 9 },
-  privacyPill: { flexDirection: 'row', alignItems: 'center', gap: 7, backgroundColor: colors.surfaceRaised, borderRadius: radius.pill, paddingHorizontal: 12, paddingVertical: 8, marginTop: 18 },
-  privacyText: { color: colors.text, fontSize: 9, fontWeight: '700', letterSpacing: 1 },
-  card: { backgroundColor: colors.surface, borderRadius: radius.lg, padding: spacing.lg, marginTop: spacing.md, borderWidth: 1, borderColor: colors.border, gap: spacing.md, shadowColor: '#000', shadowOpacity: 0.12, shadowRadius: 18, shadowOffset: { width: 0, height: 8 }, elevation: 2 },
-  cardTitle: { color: colors.text, fontSize: 17, fontWeight: '700' },
-  cardBody: { flex: 1, color: colors.textMuted, fontSize: 14, lineHeight: 21 },
-  label: { color: colors.textMuted, fontSize: 13, fontWeight: '600', marginBottom: -8 },
-  input: { minHeight: 52, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.input, paddingHorizontal: spacing.md, color: colors.text, fontSize: 16 },
-  button: { minHeight: 50, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accent, borderRadius: radius.md, paddingHorizontal: spacing.lg },
-  quietButton: { backgroundColor: colors.surfaceRaised, borderWidth: 1, borderColor: colors.border },
-  disabled: { opacity: 0.5 },
-  pressed: { transform: [{ scale: 0.985 }] },
-  buttonText: { color: colors.background, fontSize: 15, fontWeight: '700' },
-  quietText: { color: colors.text },
-  pairedRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  heartbeatGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  heartButton: { width: '47%', minHeight: 84, borderRadius: radius.md, backgroundColor: colors.surfaceRaised, borderWidth: 1, borderColor: colors.border, alignItems: 'center', justifyContent: 'center', gap: 4, padding: 8 },
-  heartIcon: { color: colors.lime, fontSize: 23, fontWeight: '700' },
-  heartLabel: { color: colors.text, fontSize: 12, fontWeight: '600', textAlign: 'center' },
-  recentList: { gap: 10, paddingTop: spacing.sm },
-  recentRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  recentText: { flex: 1, color: colors.text, fontSize: 13 },
-  recentTime: { color: colors.textMuted, fontSize: 11 },
-  statusDot: { width: 9, height: 9, borderRadius: 5, backgroundColor: colors.accent },
-  codeBox: { backgroundColor: colors.input, borderRadius: radius.md, padding: spacing.md, alignItems: 'center', gap: 6 },
-  codeLabel: { color: colors.textMuted, fontSize: 12, textAlign: 'center' },
-  code: { color: colors.accent, fontSize: 24, fontWeight: '700', letterSpacing: 1.2 },
-  expiry: { color: colors.textMuted, fontSize: 11 },
-  divider: { height: 1, backgroundColor: colors.border, marginVertical: 2 },
-  codeActions: { gap: 10 },
-  declineButton: { minHeight: 42, alignItems: 'center', justifyContent: 'center' },
-  declineText: { color: colors.textMuted, fontSize: 14, fontWeight: '600' },
-  disabledText: { opacity: 0.5 },
-  privacy: { color: colors.textMuted, fontSize: 12, lineHeight: 18, textAlign: 'center', marginTop: 24 },
-  emergencyButton: { minHeight: 48, borderRadius: radius.md, borderWidth: 1, borderColor: colors.danger, alignItems: 'center', justifyContent: 'center', marginTop: 18 },
-  emergencyText: { color: colors.danger, fontSize: 13, fontWeight: '700' },
+  root: { flex: 1, backgroundColor: colors.background },
+  screen: { flex: 1 },
+  content: { paddingHorizontal: 20, gap: 14 },
+  flex: { flex: 1 },
+
+  topBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 14,
+  },
+  brandGroup: { flexDirection: 'row', alignItems: 'center', gap: 9 },
+  brandText: {
+    fontFamily: fontFamily.medium,
+    color: colors.text,
+    fontSize: 19,
+    fontWeight: '600',
+    letterSpacing: -0.3,
+  },
+  topIcons: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  iconBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: 'rgba(13, 24, 23, 0.62)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.16)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  notifDot: {
+    position: 'absolute',
+    top: 10,
+    right: 11,
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: colors.danger,
+  },
+
+  statusStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  partnerBadge: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  avatarWrap: { position: 'relative' },
+  stripAvatar: { width: 42, height: 42, borderRadius: 21, borderWidth: 1, borderColor: colors.borderStrong },
+  stripAvatarFallback: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: colors.surfaceRaised,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  onlineDot: {
+    position: 'absolute',
+    bottom: 0,
+    right: 0,
+    width: 11,
+    height: 11,
+    borderRadius: 6,
+    backgroundColor: colors.accent,
+    borderWidth: 2,
+    borderColor: colors.background,
+  },
+  offlineDot: { backgroundColor: colors.textSubtle },
+  stripName: { fontFamily: fontFamily.medium, color: colors.text, fontSize: 15, fontWeight: '600' },
+  stripStatus: { fontFamily: fontFamily.regular, color: colors.accent, fontSize: 12, marginTop: 1 },
+  stripStatusMuted: { color: colors.textSubtle },
+
+  orbitWrap: { flexShrink: 0 },
+  orbitPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    minHeight: 44,
+    paddingLeft: 12,
+    paddingRight: 10,
+    paddingVertical: 7,
+    borderRadius: 22,
+    backgroundColor: 'rgba(13, 24, 23, 0.76)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.14)',
+  },
+  orbitTextCol: { flexShrink: 1 },
+  orbitVal: { fontFamily: fontFamily.medium, color: colors.text, fontSize: 13.5, fontWeight: '600', letterSpacing: -0.2 },
+  orbitSub: { fontFamily: fontFamily.regular, color: colors.textMuted, fontSize: 10.5, marginTop: 0.5 },
+
+  heroFull: {
+    marginHorizontal: -20,
+    paddingHorizontal: 20,
+    paddingBottom: 34,
+    minHeight: 348,
+    justifyContent: 'space-between',
+    overflow: 'hidden',
+    position: 'relative',
+    backgroundColor: colors.background,
+  },
+  heroBgImage: {
+    ...StyleSheet.absoluteFillObject,
+    width: '100%',
+    height: '100%',
+  },
+  heroBottomRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    justifyContent: 'space-between',
+    marginTop: 72,
+    gap: 12,
+  },
+  heroCopy: { flex: 1, alignItems: 'flex-start', gap: 1 },
+  heroGreet: { fontFamily: fontFamily.regular, color: '#B7C9C4', fontSize: 14, letterSpacing: 0.1 },
+  heroTagline: {
+    fontFamily: fontFamily.regular,
+    color: '#9CB2AC',
+    fontSize: 12.5,
+    lineHeight: 17,
+    marginTop: 3,
+  },
+  heroEditBadge: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: 'rgba(9, 16, 15, 0.65)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.22)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 4,
+  },
+  heroPhotoSlot: {
+    width: 112,
+    height: 136,
+    borderRadius: radius.lg,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: colors.borderStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  heroPhotoLabel: {
+    fontFamily: fontFamily.medium,
+    color: colors.textMuted,
+    fontSize: 12,
+    fontWeight: '500',
+  },
+
+  momentCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    minHeight: 64,
+    marginTop: -24,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    borderRadius: radius.lg,
+    backgroundColor: 'rgba(16, 28, 26, 0.92)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.12)',
+  },
+  unpairedBanner: {
+    marginTop: -24,
+    paddingHorizontal: 16,
+    paddingVertical: 16,
+    borderRadius: 22,
+    backgroundColor: 'rgba(14, 24, 22, 0.96)',
+    borderWidth: 1,
+    borderColor: 'rgba(45, 212, 191, 0.24)',
+    alignItems: 'center',
+    gap: 4,
+    overflow: 'hidden',
+  },
+  unpairedTitle: {
+    fontFamily: fontFamily.medium,
+    color: colors.text,
+    fontSize: 15.5,
+    fontWeight: '600',
+    marginTop: 2,
+  },
+  unpairedSub: {
+    fontFamily: fontFamily.regular,
+    color: colors.textMuted,
+    fontSize: 12.5,
+    textAlign: 'center',
+  },
+  momentIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: colors.accentSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  rowTitle: { fontFamily: fontFamily.medium, color: colors.text, fontSize: 15, fontWeight: '600' },
+  rowSub: { fontFamily: fontFamily.regular, color: colors.textSubtle, fontSize: 12.5, marginTop: 1 },
+
+  orbRow: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', paddingVertical: 4 },
+  orbFlex: { flex: 1 },
+  orbItem: { alignItems: 'center', gap: 6 },
+  orbCircle: {
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  orbPrimary: {
+    backgroundColor: colors.accentSoft,
+    borderColor: 'rgba(45, 212, 191, 0.36)',
+  },
+  orbSending: { opacity: 0.55 },
+  orbLabel: {
+    fontFamily: fontFamily.regular,
+    color: colors.textMuted,
+    fontSize: 10.5,
+    lineHeight: 13.5,
+    textAlign: 'center',
+  },
+
+  memoriesCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    minHeight: 74,
+    paddingLeft: 14,
+    paddingRight: 14,
+    paddingVertical: 12,
+    borderRadius: radius.lg,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  memIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: colors.surfaceRaised,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  fanStack: { width: 82, height: 46, position: 'relative' },
+  fanFrame: {
+    position: 'absolute',
+    top: 3,
+    width: 40,
+    height: 40,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    overflow: 'hidden',
+    backgroundColor: colors.surfaceRaised,
+  },
+  fanImg: { width: '100%', height: '100%' },
+  fanEmpty: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+
+  dualRow: { flexDirection: 'row', alignItems: 'stretch', gap: spacing.gap },
+  togetherCard: {
+    minHeight: 82,
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+    borderRadius: radius.lg,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  dualTop: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  dualLabel: { fontFamily: fontFamily.regular, color: colors.textMuted, fontSize: 12 },
+  togetherDays: {
+    fontFamily: fontFamily.bold,
+    color: colors.text,
+    fontSize: 21,
+    fontWeight: '700',
+    letterSpacing: -0.4,
+  },
+  sosCard: {
+    minHeight: 82,
+    paddingHorizontal: 14,
+    paddingVertical: 14,
+    borderRadius: radius.lg,
+    backgroundColor: colors.dangerSurface,
+    borderWidth: 1,
+    borderColor: colors.dangerBorder,
+    justifyContent: 'space-between',
+    gap: 8,
+    overflow: 'hidden',
+  },
+  sosProgress: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    left: 0,
+    backgroundColor: 'rgba(217, 74, 74, 0.35)',
+  },
+  sosTitle: { fontFamily: fontFamily.medium, color: colors.dangerText, fontSize: 13.5, fontWeight: '600', flex: 1 },
+  sosSub: { fontFamily: fontFamily.regular, color: colors.textMuted, fontSize: 12 },
+
+  modalBackdrop: { flex: 1, backgroundColor: colors.scrim, justifyContent: 'center', paddingHorizontal: 20 },
+  modalCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.xl,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    padding: spacing.xl,
+    gap: spacing.gap,
+  },
+  modalTitle: { fontFamily: fontFamily.bold, color: colors.text, fontSize: 20, fontWeight: '700' },
+  modalSub: { fontFamily: fontFamily.regular, color: colors.textMuted, fontSize: 14 },
+
+  toastWrap: {
+    position: 'absolute',
+    left: 20,
+    right: 20,
+    alignItems: 'center',
+    zIndex: 55,
+  },
+  toastPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: radius.pill,
+    backgroundColor: 'rgba(12, 22, 20, 0.96)',
+    borderWidth: 1,
+    borderColor: 'rgba(45, 212, 191, 0.32)',
+  },
+  toastText: {
+    fontFamily: fontFamily.medium,
+    color: colors.text,
+    fontSize: 12.5,
+    fontWeight: '500',
+  },
 });

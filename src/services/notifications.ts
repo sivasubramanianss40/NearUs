@@ -9,18 +9,177 @@ import { supabase } from '@/services/supabase';
 const DEVICE_KEY = 'nearus.device-key';
 const DEVICE_SESSION_ID = 'nearus.device-session-id';
 
+export const NOTIFICATION_CHANNELS = {
+  moments: 'moments',
+  heartbeats: 'heartbeats',
+  calls: 'calls',
+  emergency: 'emergency',
+  default: 'default',
+} as const;
+
+export const NOTIFICATION_CATEGORIES = {
+  heartbeat: 'heartbeat',
+  moment: 'moment',
+  call: 'call',
+  emergency: 'emergency',
+} as const;
+
+export const NOTIFICATION_ACTIONS = {
+  sendHug: 'send_hug',
+  replyMiss: 'reply_miss',
+  replyInline: 'reply_inline',
+  sendHeart: 'send_heart',
+  answerCall: 'answer_call',
+  declineCall: 'decline_call',
+  ackEmergency: 'ack_emergency',
+  callPartner: 'call_partner',
+  openSos: 'open_sos',
+} as const;
+
+let presentationConfigured = false;
+
+/**
+ * Registers NearUs's custom Android channels (unique sounds + emergency DND bypass)
+ * and rich interactive notification action categories (reply, hug back, answer, SOS ack).
+ * Safe to call on every app boot and works cleanly in both Expo Go and standalone builds.
+ */
+export async function setupNotificationPresentation(): Promise<void> {
+  if (presentationConfigured) return;
+  presentationConfigured = true;
+
+  if (Platform.OS === 'android') {
+    const alarmAudio = {
+      usage: Notifications.AndroidAudioUsage.ALARM,
+      contentType: Notifications.AndroidAudioContentType.SONIFICATION,
+      flags: {
+        enforceAudibility: true,
+        requestHardwareAudioVideoSynchronization: false,
+      },
+    };
+
+    await Promise.all([
+      Notifications.setNotificationChannelAsync(NOTIFICATION_CHANNELS.default, {
+        name: 'NearUs',
+        importance: Notifications.AndroidImportance.HIGH,
+        sound: 'nearus_moment.wav',
+        vibrationPattern: [0, 120, 80, 120],
+        enableLights: true,
+        lightColor: '#2DD4BF',
+      }),
+      Notifications.setNotificationChannelAsync(NOTIFICATION_CHANNELS.moments, {
+        name: 'Moments & Notes',
+        description: 'Private notes, morning wishes, and quiet moments from your partner.',
+        importance: Notifications.AndroidImportance.HIGH,
+        sound: 'nearus_moment.wav',
+        vibrationPattern: [0, 110, 70, 130],
+        enableLights: true,
+        lightColor: '#2DD4BF',
+        lockscreenVisibility: Notifications.AndroidNotificationVisibility.PRIVATE,
+      }),
+      Notifications.setNotificationChannelAsync(NOTIFICATION_CHANNELS.heartbeats, {
+        name: 'Heartbeats & Touch',
+        description: 'Hugs, kisses, missing you, and thinking of you taps.',
+        importance: Notifications.AndroidImportance.HIGH,
+        sound: 'nearus_heartbeat.wav',
+        vibrationPattern: [0, 100, 140, 160],
+        enableLights: true,
+        lightColor: '#2DD4BF',
+        lockscreenVisibility: Notifications.AndroidNotificationVisibility.PRIVATE,
+      }),
+      Notifications.setNotificationChannelAsync(NOTIFICATION_CHANNELS.calls, {
+        name: 'Incoming Calls',
+        description: 'Private voice and video calls from your partner.',
+        importance: Notifications.AndroidImportance.MAX,
+        sound: 'nearus_moment.wav',
+        vibrationPattern: [0, 500, 300, 500],
+        enableLights: true,
+        lightColor: '#2DD4BF',
+        bypassDnd: true,
+        lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+      }),
+      Notifications.setNotificationChannelAsync(NOTIFICATION_CHANNELS.emergency, {
+        name: 'Emergency SOS Alerts',
+        description: 'Critical call-style emergency alerts that break through DND and mute.',
+        importance: Notifications.AndroidImportance.MAX,
+        sound: 'nearus_emergency.wav',
+        vibrationPattern: [0, 450, 180, 450, 180, 650],
+        enableLights: true,
+        lightColor: '#EF4444',
+        enableVibrate: true,
+        bypassDnd: true,
+        audioAttributes: alarmAudio,
+        lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+      }),
+    ]).catch(() => undefined);
+  }
+
+  await Promise.all([
+    Notifications.setNotificationCategoryAsync(NOTIFICATION_CATEGORIES.heartbeat, [
+      {
+        identifier: NOTIFICATION_ACTIONS.sendHug,
+        buttonTitle: 'Hug back',
+        options: { opensAppToForeground: false },
+      },
+      {
+        identifier: NOTIFICATION_ACTIONS.replyMiss,
+        buttonTitle: 'Miss you too',
+        options: { opensAppToForeground: false },
+      },
+    ]),
+    Notifications.setNotificationCategoryAsync(NOTIFICATION_CATEGORIES.moment, [
+      {
+        identifier: NOTIFICATION_ACTIONS.replyInline,
+        buttonTitle: 'Reply',
+        textInput: {
+          submitButtonTitle: 'Send',
+          placeholder: 'Write a short note...',
+        },
+        options: { opensAppToForeground: false },
+      },
+      {
+        identifier: NOTIFICATION_ACTIONS.sendHeart,
+        buttonTitle: 'Thinking of you',
+        options: { opensAppToForeground: false },
+      },
+    ]),
+    Notifications.setNotificationCategoryAsync(NOTIFICATION_CATEGORIES.call, [
+      {
+        identifier: NOTIFICATION_ACTIONS.answerCall,
+        buttonTitle: 'Answer',
+        options: { opensAppToForeground: true },
+      },
+      {
+        identifier: NOTIFICATION_ACTIONS.declineCall,
+        buttonTitle: 'Decline',
+        options: { opensAppToForeground: false, isDestructive: true },
+      },
+    ]),
+    Notifications.setNotificationCategoryAsync(NOTIFICATION_CATEGORIES.emergency, [
+      {
+        identifier: NOTIFICATION_ACTIONS.ackEmergency,
+        buttonTitle: "I'm on it",
+        options: { opensAppToForeground: true },
+      },
+      {
+        identifier: NOTIFICATION_ACTIONS.callPartner,
+        buttonTitle: 'Call now',
+        options: { opensAppToForeground: true },
+      },
+      {
+        identifier: NOTIFICATION_ACTIONS.openSos,
+        buttonTitle: 'Open Alert',
+        options: { opensAppToForeground: true, isDestructive: true },
+      },
+    ]),
+  ]).catch(() => undefined);
+}
+
 export async function registerPushDevice() {
   if (!supabase || !Device.isDevice) return false;
   const projectId = Constants.easConfig?.projectId ?? Constants.expoConfig?.extra?.eas?.projectId;
   if (!projectId) throw new Error('Set EXPO_PUBLIC_EAS_PROJECT_ID after linking the app to EAS before registering push notifications.');
 
-  if (Platform.OS === 'android') {
-    await Notifications.setNotificationChannelAsync('default', {
-      name: 'NearUs',
-      importance: Notifications.AndroidImportance.HIGH,
-      sound: 'default',
-    });
-  }
+  await setupNotificationPresentation();
 
   let permissions = await Notifications.getPermissionsAsync();
   if (!permissions.granted) permissions = await Notifications.requestPermissionsAsync();
@@ -45,24 +204,40 @@ export async function registerPushDevice() {
   return true;
 }
 
+export async function clearLocalDeviceSession() {
+  await SecureStore.deleteItemAsync(DEVICE_SESSION_ID).catch(() => undefined);
+}
+
 export async function unregisterPushDevice() {
   if (!supabase) return;
   const sessionId = await SecureStore.getItemAsync(DEVICE_SESSION_ID);
   if (!sessionId) return;
   const { error } = await supabase.rpc('revoke_device', { device_session_id: sessionId });
-  if (error) throw error;
-  if (await SecureStore.getItemAsync(DEVICE_SESSION_ID) === sessionId) await SecureStore.deleteItemAsync(DEVICE_SESSION_ID);
+  if (error) {
+    if (/not found|invalid|sign in/i.test(error.message)) {
+      await clearLocalDeviceSession();
+      return;
+    }
+    throw error;
+  }
+  if ((await SecureStore.getItemAsync(DEVICE_SESSION_ID)) === sessionId) {
+    await clearLocalDeviceSession();
+  }
 }
 
 export async function dispatchEmergencyNotification(eventId: string) {
   return dispatchNotification('emergency', eventId);
 }
 
-async function dispatchNotification(kind: 'emergency', eventId: string) {
+export async function dispatchCallNotification(callId: string) {
+  return dispatchNotification('call', callId);
+}
+
+async function dispatchNotification(kind: 'emergency' | 'call', eventId: string) {
   if (!supabase) throw new Error('Supabase is not configured.');
   const { data, error } = await supabase.functions.invoke('dispatch-notification', {
     body: { kind, event_id: eventId },
   });
   if (error) throw error;
-  return data as { sent?: number; suppressed?: string };
+  return data as { sent?: number; failed?: number; suppressed?: string };
 }

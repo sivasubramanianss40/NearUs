@@ -1,153 +1,939 @@
-import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useFocusEffect } from 'expo-router';
-import { supabase } from '@/services/supabase';
-import { loadActiveEmergencies, startEmergency, acknowledgeEmergency, endEmergency, type EmergencySession } from '@/services/emergency';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { router, useFocusEffect, type Href } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Ionicons } from '@expo/vector-icons';
+import { supabase, uniqueChannelName } from '@/services/supabase';
+import {
+  acknowledgeEmergency,
+  endEmergency,
+  loadActiveEmergencies,
+  startEmergency,
+  type EmergencySession,
+} from '@/services/emergency';
 import { dispatchEmergencyNotification } from '@/services/notifications';
+import { isEmergencyDndBypassGranted } from '@/services/emergencyAlarm';
+import { EmergencySetupModal } from '@/components/EmergencySetupModal';
 import { loadPairing } from '@/services/pairing';
-import { loadSharedLocations, loadSharingPreferences, publishCurrentLocation, type LocationUpdate } from '@/services/location';
-import { colors, radius, spacing } from '@/theme/tokens';
+import {
+  loadSharedLocations,
+  loadSharingPreferences,
+  publishCurrentLocation,
+  type LocationUpdate,
+} from '@/services/location';
+import {
+  clearSafetyTimer,
+  extendSafetyTimer,
+  formatCountdown,
+  loadSafetyTimer,
+  startSafetyTimer,
+  type SafetyTimerState,
+} from '@/services/safetyTimer';
+import { formatRelativeTime, isLocationStale, withTimeout } from '@/utils/format';
+import { formatTelemetry } from '@/services/telemetry';
+import { callHref, startCall } from '@/services/calls';
+import { logSecurityEvent } from '@/services/security';
+import { updateNearUsEmergencyWidget } from '@/services/widget';
+import { successHaptic, tapHaptic, warningHaptic } from '@/services/haptics';
+import { readCachedAccount, resolveConnectedUser } from '@/services/sessionCache';
+import {
+  EmergencySkeleton,
+  HoldSosButton,
+  ModernRefreshScroll,
+  ScalePressable,
+  StatusPill,
+} from '@/components/ui/UiBundle';
+import { colors, fontFamily, radius } from '@/theme/tokens';
 import { Alert } from '@/services/alert';
 
 type Contact = { id: string; contact_name: string; contact_phone: string };
 
+const SETTINGS_ROUTE = '/(tabs)/settings' as unknown as Href;
+const TIMER_PRESETS = [15, 30, 45, 60] as const;
+const CONTACTS_CACHE_KEY = (uid: string) => `nearus.cache.emergency-contacts.${uid}`;
+
 export default function EmergencyScreen() {
+  const insets = useSafeAreaInsets();
   const [userId, setUserId] = useState<string | null>(null);
   const [partnerId, setPartnerId] = useState<string | null>(null);
   const [partnerName, setPartnerName] = useState('your partner');
   const [sessions, setSessions] = useState<EmergencySession[]>([]);
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [locations, setLocations] = useState<LocationUpdate[]>([]);
+  const [timerState, setTimerState] = useState<SafetyTimerState | null>(null);
+  const [nowMs, setNowMs] = useState(Date.now());
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [dndGranted, setDndGranted] = useState<boolean | null>(null);
+  const [showSosGuide, setShowSosGuide] = useState(false);
+  const escalatedTimerRef = useRef<number | null>(null);
+  const hydratedRef = useRef(false);
+
+  // Instant first-frame hydration from local cache so SOS, timer, and contacts appear immediately.
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      const [savedTimer, cached] = await Promise.all([
+        loadSafetyTimer(),
+        readCachedAccount(),
+      ]);
+      if (!active) return;
+      if (savedTimer) setTimerState(savedTimer);
+      if (cached) {
+        setUserId(cached.userId);
+        setPartnerId(cached.partnerId);
+        setPartnerName(cached.partnerName ?? 'your partner');
+        try {
+          const rawContacts = await AsyncStorage.getItem(CONTACTS_CACHE_KEY(cached.userId));
+          if (rawContacts && active) {
+            const parsed = JSON.parse(rawContacts) as Contact[];
+            if (Array.isArray(parsed)) setContacts(parsed);
+          }
+        } catch {
+          // Ignore cache read error.
+        }
+        hydratedRef.current = true;
+        setLoading(false);
+      }
+    })();
+    return () => { active = false; };
+  }, []);
 
   const refresh = useCallback(async () => {
-    if (!supabase) { setLoading(false); return; }
     try {
-      const { data: auth } = await supabase.auth.getUser();
-      if (!auth.user) return;
-      setUserId(auth.user.id);
-      const pairing = await loadPairing(auth.user.id);
-      const otherId = pairing ? pairing.pairing.user_one === auth.user.id ? pairing.pairing.user_two : pairing.pairing.user_one : null;
+      if (Platform.OS === 'android') {
+        void isEmergencyDndBypassGranted().then(setDndGranted).catch(() => undefined);
+      }
+      const savedTimer = await loadSafetyTimer();
+      setTimerState(savedTimer);
+      if (!supabase) { setLoading(false); setRefreshing(false); return; }
+      const user = await resolveConnectedUser();
+      if (!user) { setLoading(false); setRefreshing(false); return; }
+      setUserId(user.id);
+
+      // Fire independent network calls in parallel rather than waiting sequentially.
+      const [pairing, rows, contactResult] = await Promise.all([
+        loadPairing(user.id).catch(() => null),
+        loadActiveEmergencies().catch(() => [] as EmergencySession[]),
+        supabase.from('emergency_contacts').select('id,contact_name,contact_phone').eq('user_id', user.id).order('priority'),
+      ]);
+
+      const otherId = pairing ? (pairing.pairing.user_one === user.id ? pairing.pairing.user_two : pairing.pairing.user_one) : null;
       setPartnerId(otherId);
       setPartnerName(pairing?.partner.display_name ?? 'your partner');
-      const [rows, contactResult] = await Promise.all([
-        loadActiveEmergencies(),
-        supabase.from('emergency_contacts').select('id,contact_name,contact_phone').eq('user_id', auth.user.id).order('priority'),
-      ]);
-      if (contactResult.error) throw contactResult.error;
-      setContacts((contactResult.data ?? []) as Contact[]);
-      setSessions(rows.filter((row) => row.activated_by === auth.user.id || row.activated_by === otherId));
-      setLocations(otherId ? await loadSharedLocations(auth.user.id, otherId) : []);
-    } catch (error) { Alert.alert('Could not load emergency status', error instanceof Error ? error.message : 'Please try again.'); }
-    finally { setLoading(false); }
+      setSessions(rows.filter((row) => row.activated_by === user.id || row.activated_by === otherId));
+      if (!contactResult.error) {
+        const nextContacts = (contactResult.data ?? []) as Contact[];
+        setContacts(nextContacts);
+        void AsyncStorage.setItem(CONTACTS_CACHE_KEY(user.id), JSON.stringify(nextContacts)).catch(() => undefined);
+      }
+      setLoading(false);
+      setRefreshing(false);
+
+      if (otherId) {
+        const locRows = await loadSharedLocations(user.id, otherId).catch(() => null);
+        if (locRows) setLocations(locRows);
+      } else {
+        setLocations([]);
+      }
+    } catch (error) {
+      if (!hydratedRef.current) {
+        Alert.alert('Could not load emergency status', error instanceof Error ? error.message : 'Please try again.');
+      }
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
   }, []);
+
   useFocusEffect(useCallback(() => {
     void refresh();
-    const timer = setInterval(() => { void refresh(); }, 8_000);
+    const timer = setInterval(() => { void refresh(); }, 10_000);
     return () => clearInterval(timer);
   }, [refresh]));
 
-  async function activate(level: 'sos' | 'check_in') {
+  useEffect(() => {
+    if (!supabase || !userId) return;
+    const channel = supabase
+      .channel(uniqueChannelName(`emergency:${userId}`))
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'emergency_sessions' }, () => {
+        void refresh();
+      })
+      .subscribe();
+    return () => { void supabase?.removeChannel(channel); };
+  }, [userId, refresh]);
+
+  const activate = useCallback(async (level: 'sos' | 'check_in', reason?: string) => {
+    if (busy || !supabase) return;
     setBusy(true);
+    warningHaptic();
     try {
-      const { sessionId, eventId } = await startEmergency(level);
-      await refresh();
+      const { eventId } = await startEmergency(level);
+      void logSecurityEvent('emergency_started', { level, ...(reason ? { reason } : {}) });
+      void updateNearUsEmergencyWidget(level === 'sos' ? 'SOS active · tap to manage' : 'Check-in active · tap to manage').catch(() => undefined);
+
+      let locationWarning: string | null = null;
+      const { data: auth } = await supabase.auth.getUser();
+      if (auth.user) {
+        try {
+          const consent = await loadSharingPreferences(auth.user.id);
+          if (consent.emergency_location_enabled) {
+            await withTimeout(publishCurrentLocation(), 6_000, 'Location timed out.');
+          }
+        } catch (error) {
+          locationWarning = error instanceof Error ? error.message : 'Check location permission and network.';
+        }
+      }
+
+      if (!partnerId) {
+        await refresh();
+        Alert.alert('No partner is paired', 'Your emergency session is recorded. Call your trusted contact or 112 directly.');
+        return;
+      }
+
+      let pushWarning: string | null = null;
       if (eventId) {
         try {
           const delivery = await dispatchEmergencyNotification(eventId);
           if (delivery.sent === 0) {
-            const reason = delivery.suppressed === 'disabled'
+            pushWarning = delivery.suppressed === 'disabled'
               ? 'Your partner disabled emergency notifications.'
               : delivery.suppressed === 'no_registered_devices'
                 ? 'Your partner has no registered push device.'
                 : 'The partner push could not be confirmed.';
-            Alert.alert('Emergency session is active', `${reason} Call them or local emergency services if needed.`);
           }
-        }
-        catch (error) { Alert.alert('Emergency session is active', `NearUs could not confirm the partner push. Call them or local emergency services if needed. ${error instanceof Error ? error.message : ''}`); }
-      }
-      const { data: auth } = await supabase!.auth.getUser();
-      if (auth.user) {
-        try {
-          const consent = await loadSharingPreferences(auth.user.id);
-          if (consent.emergency_location_enabled) await publishCurrentLocation();
         } catch (error) {
-          Alert.alert('Session is active; location was not updated', error instanceof Error ? error.message : 'Check location permission and network.');
+          pushWarning = `Could not confirm the partner push. ${error instanceof Error ? error.message : ''}`.trim();
         }
       }
-      if (!partnerId) Alert.alert('No partner is paired', 'Your emergency session is recorded on this account. Call your trusted contact or local emergency services directly.');
-      void sessionId;
-    } catch (error) { Alert.alert('Could not activate', error instanceof Error ? error.message : 'Please try again.'); }
-    finally { setBusy(false); }
-  }
+
+      await refresh();
+      if (pushWarning || locationWarning) {
+        const details = [
+          pushWarning ? `${pushWarning} Call them or 112 if needed.` : null,
+          locationWarning ? `Location was not updated: ${locationWarning}` : null,
+        ].filter(Boolean).join('\n\n');
+        Alert.alert('Emergency session is active', details);
+      }
+    } catch (error) {
+      Alert.alert('Could not activate', error instanceof Error ? error.message : 'Please try again.');
+    } finally {
+      setBusy(false);
+    }
+  }, [busy, partnerId, refresh]);
+
+  // Live countdown ticker + auto-escalation if the safety timer expires.
+  useEffect(() => {
+    if (!timerState) return;
+    setNowMs(Date.now());
+    const interval = setInterval(() => {
+      const current = Date.now();
+      setNowMs(current);
+      if (current >= timerState.endsAt && escalatedTimerRef.current !== timerState.endsAt) {
+        escalatedTimerRef.current = timerState.endsAt;
+        void clearSafetyTimer().then(() => setTimerState(null));
+        void activate('check_in', 'missed_safety_timer');
+      }
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [timerState, activate]);
+
+  const handleStartTimer = async (minutes: number) => {
+    tapHaptic();
+    const next = await startSafetyTimer(minutes);
+    escalatedTimerRef.current = null;
+    setTimerState(next);
+    setNowMs(Date.now());
+    void updateNearUsEmergencyWidget(`Safety timer · ${minutes === 60 ? '1 hr' : `${minutes}m`} running`).catch(() => undefined);
+    successHaptic();
+  };
+
+  const handleExtendTimer = async () => {
+    tapHaptic();
+    const next = await extendSafetyTimer(15);
+    if (next) {
+      escalatedTimerRef.current = null;
+      setTimerState(next);
+      setNowMs(Date.now());
+    }
+  };
+
+  const handleSafeCancelTimer = async () => {
+    tapHaptic();
+    await clearSafetyTimer();
+    escalatedTimerRef.current = null;
+    setTimerState(null);
+    void updateNearUsEmergencyWidget('Safety ready · tap anytime').catch(() => undefined);
+    successHaptic();
+  };
 
   function confirmStart(level: 'sos' | 'check_in') {
     const title = level === 'sos' ? 'Activate SOS?' : 'Send a check-in?';
-    const message = level === 'sos' ? 'This creates an emergency session and attempts to alert your partner. NearUs cannot contact emergency services for you.' : 'This creates a check-in session and attempts to alert your partner.';
-    Alert.alert(title, message, [{ text: 'Cancel', style: 'cancel' }, { text: level === 'sos' ? 'Activate SOS' : 'Send check-in', style: level === 'sos' ? 'destructive' : 'default', onPress: () => void activate(level) }]);
+    const message = level === 'sos'
+      ? 'This creates an emergency session and alerts your partner. NearUs cannot call emergency services for you.'
+      : 'This creates a check-in session and alerts your partner with your last authorized location.';
+    Alert.alert(title, message, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: level === 'sos' ? 'Activate SOS' : 'Send check-in', style: level === 'sos' ? 'destructive' : 'default', onPress: () => void activate(level) },
+    ]);
   }
 
   async function acknowledge(session: EmergencySession) {
+    if (busy) return;
     setBusy(true);
     try { await acknowledgeEmergency(session.id); await refresh(); }
     catch (error) { Alert.alert('Could not acknowledge', error instanceof Error ? error.message : 'Please try again.'); }
     finally { setBusy(false); }
   }
 
+  async function shareLocationSms() {
+    tapHaptic();
+    const ownLoc = locations.find((point) => point.user_id === userId);
+    const locLink = ownLoc
+      ? `https://maps.google.com/?q=${ownLoc.latitude},${ownLoc.longitude} (updated ${formatRelativeTime(ownLoc.updated_at)})`
+      : 'Location not available yet.';
+    const body = encodeURIComponent(`Quick safety update from NearUs. My last location: ${locLink}`);
+    const separator = Platform.OS === 'ios' ? '&' : '?';
+    try {
+      await Linking.openURL(`sms:${separator}body=${body}`);
+    } catch {
+      Alert.alert('Could not open messages', 'Share your location from your messaging app.');
+    }
+  }
+
   async function textContact(contact: Contact) {
     const activeOwnSession = sessions.some((session) => session.activated_by === userId);
-    const body = encodeURIComponent(activeOwnSession ? 'I need help. I started an emergency session in NearUs. Please contact me now.' : 'Can you check in with me? Please contact me when you can.');
+    const ownLoc = locations.find((point) => point.user_id === userId);
+    const locSnippet = ownLoc ? ` Last location: https://maps.google.com/?q=${ownLoc.latitude},${ownLoc.longitude}` : '';
+    const body = encodeURIComponent(
+      activeOwnSession
+        ? `I need help. I started an emergency session in NearUs. Please contact me now.${locSnippet}`
+        : `Can you check in with me? Please contact me when you can.${locSnippet}`,
+    );
     const separator = Platform.OS === 'ios' ? '&' : '?';
     try { await Linking.openURL(`sms:${contact.contact_phone}${separator}body=${body}`); }
-    catch (error) { Alert.alert('Could not open messages', error instanceof Error ? error.message : 'Use your phone’s messaging app to contact them.'); }
+    catch (error) { Alert.alert('Could not open messages', error instanceof Error ? error.message : 'Use your messaging app.'); }
+  }
+
+  async function callContact(contact: Contact) {
+    try { await Linking.openURL(`tel:${contact.contact_phone.replace(/[^\d+*#]/g, '')}`); }
+    catch (error) { Alert.alert('Could not place call', error instanceof Error ? error.message : 'Dial them from your Phone app.'); }
   }
 
   function finish(session: EmergencySession, outcome: 'cancelled' | 'resolved' | 'safe_arrival') {
     const label = outcome === 'cancelled' ? 'Cancel session' : outcome === 'safe_arrival' ? 'Mark safe arrival' : 'Resolve session';
-    Alert.alert(label + '?', 'This will close the active emergency session.', [{ text: 'Keep active', style: 'cancel' }, { text: label, onPress: async () => {
-      setBusy(true);
-      try { await endEmergency(session.id, outcome); await refresh(); }
-      catch (error) { Alert.alert('Could not close session', error instanceof Error ? error.message : 'Please try again.'); }
-      finally { setBusy(false); }
-    } }]);
+    Alert.alert(`${label}?`, 'This will close the active emergency session.', [
+      { text: 'Keep active', style: 'cancel' },
+      { text: label, onPress: async () => {
+        setBusy(true);
+        try {
+          await endEmergency(session.id, outcome);
+          void logSecurityEvent('emergency_ended', { outcome });
+          void updateNearUsEmergencyWidget('Safety ready · tap anytime').catch(() => undefined);
+          await refresh();
+        }
+        catch (error) { Alert.alert('Could not close session', error instanceof Error ? error.message : 'Please try again.'); }
+        finally { setBusy(false); }
+      } },
+    ]);
   }
 
   const own = sessions.find((session) => session.activated_by === userId);
   const incoming = sessions.find((session) => session.activated_by === partnerId);
+  const partnerLoc = locations.find((point) => point.user_id === partnerId);
+  const ownLoc = locations.find((point) => point.user_id === userId);
+  const remainingMs = timerState ? Math.max(0, timerState.endsAt - nowMs) : 0;
+  const timerProgress = timerState
+    ? Math.max(0, Math.min(1, remainingMs / (timerState.durationMinutes * 60_000)))
+    : 0;
 
-  return <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
-    <Text style={styles.kicker}>SAFETY</Text><Text style={styles.title}>Emergency</Text>
-    <View style={styles.notice}><Text style={styles.noticeText}>NearUs is not an emergency service. If someone is in immediate danger, call your local emergency number now.</Text><Pressable accessibilityRole="button" onPress={() => void Linking.openURL('tel:112')}><Text style={styles.call}>Call 112</Text></Pressable></View>
-    {loading ? <ActivityIndicator style={styles.loader} color={colors.accent} /> : <>
-      {incoming ? <Card title={`${partnerName} needs you`} emergency>
-        <Text style={styles.body}>{incoming.activation_level === 'sos' ? 'SOS is active.' : 'A check-in is active.'} Started {new Date(incoming.started_at).toLocaleString()}.</Text>
-        {locations.find((point) => point.user_id === partnerId) ? <EmergencyLocation point={locations.find((point) => point.user_id === partnerId)!} /> : null}
-        <Text style={styles.body}>{incoming.acknowledged_at ? `You acknowledged at ${new Date(incoming.acknowledged_at).toLocaleTimeString()}.` : 'They have not received your acknowledgement yet.'}</Text>
-        {!incoming.acknowledged_at ? <Button label="I see this · acknowledge" onPress={() => void acknowledge(incoming)} disabled={busy} /> : null}
-        <Text style={styles.meta}>Call {partnerName} directly if you can. NearUs does not activate their microphone or camera.</Text>
-      </Card> : null}
-      {own ? <Card title={own.activation_level === 'sos' ? 'Your SOS is active' : 'Your check-in is active'} emergency>
-        <Text style={styles.body}>Started {new Date(own.started_at).toLocaleString()}.</Text>
-        {locations.find((point) => point.user_id === userId) ? <EmergencyLocation point={locations.find((point) => point.user_id === userId)!} /> : null}
-        <Text style={styles.body}>{own.acknowledged_at ? `${partnerName} acknowledged at ${new Date(own.acknowledged_at).toLocaleTimeString()}.` : 'Waiting for your partner to acknowledge.'}</Text>
-        <Button label="Cancel session" onPress={() => finish(own, 'cancelled')} disabled={busy} quiet />
-        <Button label="Mark safe arrival" onPress={() => finish(own, 'safe_arrival')} disabled={busy} />
-        <Button label="Resolve session" onPress={() => finish(own, 'resolved')} disabled={busy} quiet />
-      </Card> : <>
-        <Pressable accessibilityRole="button" accessibilityLabel="Activate SOS" disabled={busy} onLongPress={() => confirmStart('sos')} delayLongPress={700} style={[styles.sos, busy && styles.disabled]}><Text style={styles.sosTitle}>Hold for SOS</Text><Text style={styles.sosBody}>Press and hold for 0.7 seconds</Text></Pressable>
-        <Button label="Send a check-in" onPress={() => confirmStart('check_in')} disabled={busy} quiet />
-      </>}
-      <Card title="What NearUs can do">
-        <Text style={styles.body}>NearUs records the session and attempts to send a push to your paired partner. If you have allowed emergency location, the app attempts a foreground location update. Push delivery, GPS, mobile networks, and background operation can fail.</Text>
-        <Text style={styles.meta}>Emergency contacts are saved in Settings, but automated SMS/call delivery is not connected yet.</Text>
-        {contacts.length ? <View style={styles.contactList}><Text style={styles.body}>Text a trusted contact</Text>{contacts.map((contact) => <Pressable key={contact.id} accessibilityRole="button" onPress={() => void textContact(contact)} style={styles.contactButton}><Text style={styles.contactText}>{contact.contact_name}</Text></Pressable>)}</View> : <Text style={styles.meta}>Add trusted contacts in Settings so you can open a message to them here.</Text>}
-      </Card>
-    </>}
-  </ScrollView>;
+  return (
+    <View style={styles.root}>
+      <ModernRefreshScroll
+        style={styles.screen}
+        contentContainerStyle={[
+          styles.content,
+          { paddingTop: Math.max(insets.top + 12, 22), paddingBottom: Math.max(insets.bottom + 24, 38) },
+        ]}
+        showsVerticalScrollIndicator={false}
+        refreshing={refreshing}
+        onRefresh={() => { setRefreshing(true); void refresh(); }}
+      >
+        {/* Minimal header */}
+        <View style={styles.headerRow}>
+          <View style={styles.flex}>
+            <Text style={styles.kicker}>SAFETY CENTER</Text>
+            <Text style={styles.title}>Emergency</Text>
+          </View>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Close emergency screen"
+            onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)'))}
+            style={styles.closeButton}
+          >
+            <Ionicons name="close" size={20} color={colors.text} />
+          </Pressable>
+        </View>
+
+        {/* Compact emergency service shortcut */}
+        <View style={styles.noticeCard}>
+          <View style={styles.noticeRow}>
+            <View style={styles.dangerIcon}>
+              <Ionicons name="warning-outline" size={17} color={colors.dangerText} />
+            </View>
+            <View style={styles.flex}>
+              <Text style={styles.noticeTitle}>Local emergency (112)</Text>
+              <Text style={styles.noticeSub}>Works over cellular even without data.</Text>
+            </View>
+            <ScalePressable
+              accessibilityRole="button"
+              accessibilityLabel="Call 112"
+              onPress={() => void Linking.openURL('tel:112')}
+              style={styles.call112Btn}
+            >
+              <Ionicons name="call" size={14} color={colors.dangerText} />
+              <Text style={styles.call112Text}>Call</Text>
+            </ScalePressable>
+          </View>
+        </View>
+
+        {loading ? (
+          <EmergencySkeleton />
+        ) : (
+          <View style={styles.stack}>
+            {/* Incoming partner alert */}
+            {incoming ? (
+              <View style={[styles.card, styles.cardDanger]}>
+                <View style={styles.activeHead}>
+                  <Text style={styles.activeTitle}>{partnerName} needs you</Text>
+                  <StatusPill label={incoming.activation_level === 'sos' ? 'SOS' : 'CHECK-IN'} tone="danger" pulse />
+                </View>
+                <Text style={styles.body}>
+                  Started {formatRelativeTime(incoming.started_at)} ({new Date(incoming.started_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}).
+                </Text>
+                {partnerLoc ? <EmergencyLocation point={partnerLoc} /> : null}
+                <Text style={styles.meta}>
+                  {incoming.acknowledged_at
+                    ? `Acknowledged at ${new Date(incoming.acknowledged_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`
+                    : 'Tap below so they know you saw this.'}
+                </Text>
+                {!incoming.acknowledged_at ? (
+                  <ScalePressable
+                    accessibilityRole="button"
+                    disabled={busy}
+                    onPress={() => void acknowledge(incoming)}
+                    containerStyle={styles.fullWidth}
+                    style={styles.primaryBtn}
+                  >
+                    <Ionicons name="checkmark-circle-outline" size={17} color={colors.accent} />
+                    <Text style={styles.primaryBtnText}>I see this · acknowledge</Text>
+                  </ScalePressable>
+                ) : null}
+                {partnerId ? (
+                  <View style={styles.rowGap}>
+                    <ScalePressable
+                      accessibilityRole="button"
+                      disabled={busy}
+                      onPress={() => void startCall('audio').then((id) => router.push(callHref(id))).catch((e) => Alert.alert('Could not start call', e instanceof Error ? e.message : 'Please try again.'))}
+                      containerStyle={styles.flex}
+                      style={styles.neutralBtn}
+                    >
+                      <Ionicons name="call-outline" size={16} color={colors.text} />
+                      <Text style={styles.neutralBtnText}>Audio call</Text>
+                    </ScalePressable>
+                    <ScalePressable
+                      accessibilityRole="button"
+                      disabled={busy}
+                      onPress={() => void startCall('video').then((id) => router.push(callHref(id))).catch((e) => Alert.alert('Could not start call', e instanceof Error ? e.message : 'Please try again.'))}
+                      containerStyle={styles.flex}
+                      style={styles.neutralBtn}
+                    >
+                      <Ionicons name="videocam-outline" size={16} color={colors.text} />
+                      <Text style={styles.neutralBtnText}>Video call</Text>
+                    </ScalePressable>
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
+
+            {/* Active own SOS / check-in OR Hold SOS trigger */}
+            {own ? (
+              <View style={[styles.card, styles.cardDanger]}>
+                <View style={styles.activeHead}>
+                  <Text style={styles.activeTitle}>
+                    {own.activation_level === 'sos' ? 'Your SOS is active' : 'Your check-in is active'}
+                  </Text>
+                  <StatusPill label="ACTIVE" tone="danger" pulse />
+                </View>
+                <Text style={styles.body}>
+                  Started {formatRelativeTime(own.started_at)} ({new Date(own.started_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}).
+                </Text>
+                {ownLoc ? <EmergencyLocation point={ownLoc} /> : null}
+                <Text style={styles.meta}>
+                  {own.acknowledged_at
+                    ? `${partnerName} acknowledged at ${new Date(own.acknowledged_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`
+                    : 'Waiting for acknowledgement.'}
+                </Text>
+                <ScalePressable
+                  accessibilityRole="button"
+                  disabled={busy}
+                  onPress={() => finish(own, 'safe_arrival')}
+                  containerStyle={styles.fullWidth}
+                  style={styles.primaryBtn}
+                >
+                  <Ionicons name="shield-checkmark-outline" size={17} color={colors.accent} />
+                  <Text style={styles.primaryBtnText}>Mark safe arrival</Text>
+                </ScalePressable>
+                <View style={styles.rowGap}>
+                  <ScalePressable
+                    accessibilityRole="button"
+                    disabled={busy}
+                    onPress={() => finish(own, 'cancelled')}
+                    containerStyle={styles.flex}
+                    style={styles.neutralBtn}
+                  >
+                    <Text style={styles.neutralBtnText}>Cancel</Text>
+                  </ScalePressable>
+                  <ScalePressable
+                    accessibilityRole="button"
+                    disabled={busy}
+                    onPress={() => finish(own, 'resolved')}
+                    containerStyle={styles.flex}
+                    style={styles.neutralBtn}
+                  >
+                    <Text style={styles.neutralBtnText}>Resolve</Text>
+                  </ScalePressable>
+                </View>
+              </View>
+            ) : (
+              <View style={styles.stack}>
+                <HoldSosButton disabled={busy} loading={busy} onTrigger={() => confirmStart('sos')} />
+                <View style={styles.rowGap}>
+                  <ScalePressable
+                    accessibilityRole="button"
+                    disabled={busy}
+                    onPress={() => confirmStart('check_in')}
+                    containerStyle={styles.flex}
+                    style={styles.neutralBtn}
+                  >
+                    <Ionicons name="hand-left-outline" size={16} color={colors.text} />
+                    <Text style={styles.neutralBtnText} numberOfLines={1}>Calm check-in</Text>
+                  </ScalePressable>
+                  <ScalePressable
+                    accessibilityRole="button"
+                    onPress={() => void shareLocationSms()}
+                    containerStyle={styles.flex}
+                    style={styles.neutralBtn}
+                  >
+                    <Ionicons name="location-outline" size={16} color={colors.accent} />
+                    <Text style={styles.neutralBtnText} numberOfLines={1}>SMS location</Text>
+                  </ScalePressable>
+                </View>
+              </View>
+            )}
+
+            {/* Safety Check-in Timer */}
+            <View style={styles.card}>
+              <View style={styles.cardHeadRow}>
+                <View style={styles.timerIcon}>
+                  <Ionicons name="timer-outline" size={18} color={colors.accent} />
+                </View>
+                <View style={styles.flex}>
+                  <Text style={styles.cardTitle}>Safety check-in timer</Text>
+                  <Text style={styles.meta}>
+                    {timerState
+                      ? 'Auto-sends a check-in with your last location if missed.'
+                      : 'Set a timer before a solo walk or late ride.'}
+                  </Text>
+                </View>
+              </View>
+
+              {timerState ? (
+                <View style={styles.timerActive}>
+                  <Text style={styles.countdown}>{formatCountdown(remainingMs)}</Text>
+                  <View style={styles.progressTrack}>
+                    <View style={[styles.progressFill, { width: `${timerProgress * 100}%` }]} />
+                  </View>
+                  <View style={styles.rowGap}>
+                    <ScalePressable
+                      accessibilityRole="button"
+                      onPress={() => void handleExtendTimer()}
+                      containerStyle={styles.flex}
+                      style={styles.neutralBtn}
+                    >
+                      <Text style={styles.neutralBtnText}>+15 min</Text>
+                    </ScalePressable>
+                    <ScalePressable
+                      accessibilityRole="button"
+                      onPress={() => void handleSafeCancelTimer()}
+                      containerStyle={styles.flex}
+                      style={styles.primaryBtn}
+                    >
+                      <Ionicons name="checkmark-outline" size={17} color={colors.accent} />
+                      <Text style={styles.primaryBtnText}>I’m safe</Text>
+                    </ScalePressable>
+                  </View>
+                </View>
+              ) : (
+                <View style={styles.presetRow}>
+                  {TIMER_PRESETS.map((mins) => (
+                    <ScalePressable
+                      key={mins}
+                      accessibilityRole="button"
+                      onPress={() => void handleStartTimer(mins)}
+                      containerStyle={styles.flex}
+                      style={styles.presetPill}
+                    >
+                      <Text style={styles.presetText}>{mins === 60 ? '1 hr' : `${mins}m`}</Text>
+                    </ScalePressable>
+                  ))}
+                </View>
+              )}
+            </View>
+
+            {/* Android DND & lockscreen override card */}
+            {Platform.OS === 'android' ? (
+              <View style={styles.card}>
+                <View style={styles.cardHeadRow}>
+                  <View style={styles.flex}>
+                    <Text style={styles.cardTitle}>Alerts over DND & mute</Text>
+                    <Text style={styles.meta}>
+                      {dndGranted === true
+                        ? 'Override Do Not Disturb is active for SOS alerts.'
+                        : dndGranted === false
+                          ? 'Allow Override Do Not Disturb so SOS rings like a call even on silent.'
+                          : 'Configure Emergency SOS channel & DND override (full bypass on installed APK).'}
+                    </Text>
+                  </View>
+                  {dndGranted === true ? (
+                    <StatusPill label="ON" tone="accent" />
+                  ) : null}
+                </View>
+                <ScalePressable
+                  accessibilityRole="button"
+                  onPress={() => { tapHaptic(); setShowSosGuide(true); }}
+                  containerStyle={styles.fullWidth}
+                  style={styles.neutralBtn}
+                >
+                  <Ionicons name="settings-outline" size={15} color={colors.accent} />
+                  <Text style={styles.neutralBtnText}>See which toggles to turn on</Text>
+                </ScalePressable>
+              </View>
+            ) : null}
+
+            {/* Trusted Contacts */}
+            <View style={styles.card}>
+              <View style={styles.cardHeadRow}>
+                <Text style={[styles.cardTitle, styles.flex]}>Trusted contacts</Text>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => router.push(SETTINGS_ROUTE)}
+                  hitSlop={10}
+                >
+                  <Text style={styles.manageLink}>Manage</Text>
+                </Pressable>
+              </View>
+
+              {contacts.length ? (
+                <View style={styles.contactList}>
+                  {contacts.map((contact, idx) => (
+                    <View
+                      key={contact.id}
+                      style={[styles.contactRow, idx === contacts.length - 1 && styles.contactRowLast]}
+                    >
+                      <View style={styles.flex}>
+                        <Text style={styles.contactName} numberOfLines={1}>{contact.contact_name}</Text>
+                        <Text style={styles.meta} numberOfLines={1}>{contact.contact_phone}</Text>
+                      </View>
+                      <ScalePressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`Call ${contact.contact_name}`}
+                        onPress={() => void callContact(contact)}
+                        style={styles.contactAction}
+                      >
+                        <Ionicons name="call-outline" size={15} color={colors.accent} />
+                        <Text style={styles.contactActionText}>Call</Text>
+                      </ScalePressable>
+                      <ScalePressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`SMS ${contact.contact_name}`}
+                        onPress={() => void textContact(contact)}
+                        style={styles.contactActionNeutral}
+                      >
+                        <Ionicons name="chatbubble-outline" size={15} color="#DCE6E2" />
+                        <Text style={styles.contactActionTextNeutral}>SMS</Text>
+                      </ScalePressable>
+                    </View>
+                  ))}
+                </View>
+              ) : (
+                <Text style={styles.meta}>
+                  Add family or close friends in Settings for one-tap Call & SMS shortcuts with your location.
+                </Text>
+              )}
+            </View>
+          </View>
+        )}
+      </ModernRefreshScroll>
+      <EmergencySetupModal visible={showSosGuide} onClose={() => setShowSosGuide(false)} />
+    </View>
+  );
 }
 
-function Card({ title, emergency = false, children }: { title: string; emergency?: boolean; children: React.ReactNode }) { return <View style={[styles.card, emergency && styles.emergencyCard]}><Text style={[styles.cardTitle, emergency && styles.emergencyText]}>{title}</Text>{children}</View>; }
-function EmergencyLocation({ point }: { point: LocationUpdate }) { return <View style={styles.locationBox}><Text style={styles.body}>Last location · {new Date(point.updated_at).toLocaleString()}</Text><Pressable accessibilityRole="link" onPress={() => void Linking.openURL(`https://maps.google.com/?q=${point.latitude},${point.longitude}`)}><Text style={styles.call}>{point.latitude.toFixed(5)}, {point.longitude.toFixed(5)} · Open map</Text></Pressable></View>; }
-function Button({ label, onPress, disabled, quiet = false }: { label: string; onPress: () => void; disabled: boolean; quiet?: boolean }) { return <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress} style={[styles.button, quiet && styles.quiet, disabled && styles.disabled]}><Text style={[styles.buttonText, quiet && styles.quietText]}>{label}</Text></Pressable>; }
-const styles = StyleSheet.create({ screen: { flex: 1, backgroundColor: colors.background }, content: { padding: 24, paddingBottom: 44, gap: 14 }, kicker: { color: colors.danger, fontSize: 11, fontWeight: '700', letterSpacing: 1.5, marginTop: 12 }, title: { color: colors.text, fontSize: 30, fontWeight: '700' }, notice: { backgroundColor: '#2C1B1B', borderRadius: radius.md, borderWidth: 1, borderColor: colors.danger, padding: 14, gap: 10 }, noticeText: { color: colors.text, fontSize: 13, lineHeight: 20 }, call: { color: '#FF8B8B', fontSize: 15, fontWeight: '700' }, loader: { marginTop: 90 }, card: { backgroundColor: colors.surface, borderRadius: radius.lg, padding: spacing.lg, borderWidth: 1, borderColor: colors.border, gap: 12 }, emergencyCard: { borderColor: colors.danger }, cardTitle: { color: colors.text, fontSize: 17, fontWeight: '700' }, emergencyText: { color: '#FF8B8B' }, body: { color: colors.textMuted, fontSize: 14, lineHeight: 21 }, meta: { color: colors.textMuted, fontSize: 12, lineHeight: 18 }, locationBox: { backgroundColor: colors.surfaceRaised, borderRadius: radius.md, padding: 12, gap: 5 }, contactList: { gap: 8, paddingTop: 6 }, contactButton: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 12, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border }, contactText: { color: colors.accent, fontWeight: '700' }, sos: { minHeight: 120, borderRadius: radius.lg, backgroundColor: colors.danger, alignItems: 'center', justifyContent: 'center', gap: 8, padding: 18 }, sosTitle: { color: colors.text, fontSize: 24, fontWeight: '800' }, sosBody: { color: colors.text, fontSize: 13 }, button: { minHeight: 48, borderRadius: radius.md, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12 }, quiet: { backgroundColor: colors.surfaceRaised, borderWidth: 1, borderColor: colors.border }, buttonText: { color: colors.background, fontSize: 14, fontWeight: '700' }, quietText: { color: colors.text }, disabled: { opacity: 0.5 } });
+function EmergencyLocation({ point }: { point: LocationUpdate }) {
+  const stale = isLocationStale(point.updated_at);
+  const telemetry = formatTelemetry(point);
+  return (
+    <View style={styles.locationBox}>
+      <View style={styles.locHead}>
+        <Text style={styles.locLabel}>Last location · {formatRelativeTime(point.updated_at)}</Text>
+        <Text style={[styles.locState, !stale && styles.locStateLive]}>{stale ? 'Stale' : 'Recent'}</Text>
+      </View>
+      <Text style={styles.meta}>
+        {point.latitude.toFixed(4)}, {point.longitude.toFixed(4)}
+        {point.accuracy_meters != null ? `  ·  ±${Math.round(point.accuracy_meters)} m` : ''}
+        {telemetry ? `  ·  ${telemetry}` : ''}
+      </Text>
+      <ScalePressable
+        accessibilityRole="button"
+        onPress={() => void Linking.openURL(`https://maps.google.com/?q=${point.latitude},${point.longitude}`)}
+        containerStyle={styles.fullWidth}
+        style={styles.neutralBtn}
+      >
+        <Ionicons name="map-outline" size={16} color={colors.accent} />
+        <Text style={styles.neutralBtnText}>Open in Maps</Text>
+      </ScalePressable>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: colors.background },
+  screen: { flex: 1 },
+  content: { paddingHorizontal: 20, gap: 14 },
+  stack: { gap: 14 },
+  flex: { flex: 1, minWidth: 0 },
+  fullWidth: { alignSelf: 'stretch' },
+  rowGap: { flexDirection: 'row', gap: 10, width: '100%' },
+
+  headerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
+  kicker: {
+    fontFamily: fontFamily.medium,
+    color: colors.dangerText,
+    fontSize: 10.5,
+    fontWeight: '600',
+    letterSpacing: 1.2,
+  },
+  title: {
+    fontFamily: fontFamily.bold,
+    color: colors.text,
+    fontSize: 28,
+    lineHeight: 34,
+    fontWeight: '700',
+    letterSpacing: -0.6,
+    marginTop: 2,
+  },
+  closeButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+
+  noticeCard: {
+    backgroundColor: colors.dangerSurface,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: colors.dangerBorder,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  noticeRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  dangerIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 11,
+    backgroundColor: 'rgba(217, 74, 74, 0.16)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  noticeTitle: { fontFamily: fontFamily.medium, color: colors.dangerText, fontSize: 14, fontWeight: '600' },
+  noticeSub: { fontFamily: fontFamily.regular, color: colors.textMuted, fontSize: 12, marginTop: 1 },
+  call112Btn: {
+    height: 38,
+    paddingHorizontal: 14,
+    borderRadius: 19,
+    backgroundColor: 'rgba(217, 74, 74, 0.22)',
+    borderWidth: 1,
+    borderColor: colors.dangerBorder,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    overflow: 'hidden',
+  },
+  call112Text: { fontFamily: fontFamily.medium, color: colors.dangerText, fontSize: 13, fontWeight: '600' },
+
+  card: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.xl,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 18,
+    gap: 12,
+  },
+  cardDanger: {
+    backgroundColor: colors.dangerSurface,
+    borderColor: colors.dangerBorder,
+  },
+  cardHeadRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  timerIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: colors.accentSoft,
+    borderWidth: 1,
+    borderColor: 'rgba(45, 212, 191, 0.24)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  activeHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+  activeTitle: { flex: 1, fontFamily: fontFamily.medium, color: colors.dangerText, fontSize: 17, fontWeight: '600' },
+  cardTitle: { fontFamily: fontFamily.medium, color: colors.text, fontSize: 16, fontWeight: '600' },
+  body: { fontFamily: fontFamily.regular, color: colors.textMuted, fontSize: 13.5, lineHeight: 19 },
+  meta: { fontFamily: fontFamily.regular, color: colors.textSubtle, fontSize: 12, lineHeight: 16.5 },
+  manageLink: { fontFamily: fontFamily.medium, color: colors.accent, fontSize: 13, fontWeight: '500' },
+
+  primaryBtn: {
+    width: '100%',
+    height: 46,
+    borderRadius: 14,
+    backgroundColor: 'rgba(45, 212, 191, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(45, 212, 191, 0.36)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    overflow: 'hidden',
+  },
+  primaryBtnText: {
+    fontFamily: fontFamily.medium,
+    color: colors.accent,
+    fontSize: 14,
+    fontWeight: '600',
+    textAlign: 'center',
+    includeFontPadding: false,
+  },
+  neutralBtn: {
+    width: '100%',
+    height: 46,
+    borderRadius: 14,
+    backgroundColor: 'rgba(255, 255, 255, 0.05)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.10)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    overflow: 'hidden',
+  },
+  neutralBtnText: {
+    fontFamily: fontFamily.medium,
+    color: colors.text,
+    fontSize: 14,
+    fontWeight: '500',
+    textAlign: 'center',
+    includeFontPadding: false,
+  },
+
+  presetRow: { flexDirection: 'row', gap: 8 },
+  presetPill: {
+    height: 42,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255, 255, 255, 0.04)',
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  presetText: { fontFamily: fontFamily.medium, color: '#DCE6E2', fontSize: 13.5, fontWeight: '500' },
+
+  timerActive: { gap: 12, alignItems: 'center', paddingTop: 4 },
+  countdown: {
+    fontFamily: fontFamily.bold,
+    color: colors.accent,
+    fontSize: 36,
+    fontWeight: '700',
+    letterSpacing: -0.5,
+  },
+  progressTrack: {
+    width: '100%',
+    height: 3,
+    borderRadius: 2,
+    backgroundColor: 'rgba(255, 255, 255, 0.10)',
+    overflow: 'hidden',
+  },
+  progressFill: { height: '100%', backgroundColor: colors.accent, borderRadius: 2 },
+
+  locationBox: {
+    backgroundColor: 'rgba(9, 16, 15, 0.55)',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 14,
+    gap: 8,
+  },
+  locHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  locLabel: { flex: 1, fontFamily: fontFamily.medium, color: colors.text, fontSize: 13, fontWeight: '600' },
+  locState: { fontFamily: fontFamily.medium, color: colors.textSubtle, fontSize: 11.5 },
+  locStateLive: { color: colors.accent },
+
+  contactList: { gap: 0 },
+  contactRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(255, 255, 255, 0.06)',
+  },
+  contactRowLast: { borderBottomWidth: 0, paddingBottom: 2 },
+  contactName: { fontFamily: fontFamily.medium, color: colors.text, fontSize: 14.5, fontWeight: '600' },
+  contactAction: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 44,
+    paddingHorizontal: 13,
+    borderRadius: 22,
+    backgroundColor: colors.accentSoft,
+    borderWidth: 1,
+    borderColor: 'rgba(45, 212, 191, 0.28)',
+    overflow: 'hidden',
+  },
+  contactActionText: { fontFamily: fontFamily.medium, color: colors.accent, fontSize: 12.5, fontWeight: '600' },
+  contactActionNeutral: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 44,
+    paddingHorizontal: 13,
+    borderRadius: 22,
+    backgroundColor: 'rgba(255, 255, 255, 0.05)',
+    borderWidth: 1,
+    borderColor: colors.border,
+    overflow: 'hidden',
+  },
+  contactActionTextNeutral: { fontFamily: fontFamily.medium, color: '#DCE6E2', fontSize: 12.5, fontWeight: '500' },
+  dndRow: { flexDirection: 'row', gap: 10 },
+});

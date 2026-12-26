@@ -1,4 +1,12 @@
 <resources>
   <string name="nearus_widget_name">NearUs</string>
-  <string name="nearus_widget_description">A private connection glance and one-tap affection actions.</string>
+  <string name="nearus_widget_description">Private connection glance with Thinking of you, Hug, and SOS shortcut.</string>
+  <string name="nearus_orbit_widget_name">NearUs Orbit</string>
+  <string name="nearus_orbit_widget_description">Live distance, last update, and meet-up status at a glance.</string>
+  <string name="nearus_emergency_widget_name">NearUs Emergency</string>
+  <string name="nearus_emergency_widget_description">Quick access to SOS, safety timer, and emergency calling (112).</string>
+  <string name="nearus_last_met_widget_name">NearUs Last Met</string>
+  <string name="nearus_last_met_widget_description">Days since you last met and one-tap live Meet-up QR pass.</string>
+  <string name="nearus_quick_widget_name">NearUs Quick</string>
+  <string name="nearus_quick_widget_description">Compact 2×2 grid for Thinking, Miss you, Orbit, and Emergency SOS.</string>
 </resources>

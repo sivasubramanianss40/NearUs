@@ -1,7 +1,14 @@
 import { createClient } from 'npm:@supabase/supabase-js@2';
 
-const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, apikey, content-type', 'Access-Control-Allow-Methods': 'POST, OPTIONS' };
-const respond = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...cors, 'Content-Type': 'application/json' } });
+const cors = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, apikey, content-type',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+};
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const HEARTBEAT_TYPES = new Set(['thinking_of_you', 'hug', 'kiss', 'good_morning', 'good_night', 'missing_you', 'custom']);
+const respond = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { ...cors, 'Content-Type': 'application/json' } });
 
 Deno.serve(async (request) => {
   if (request.method === 'OPTIONS') return new Response('ok', { headers: cors });
@@ -12,99 +19,377 @@ Deno.serve(async (request) => {
   const anon = Deno.env.get('SUPABASE_ANON_KEY');
   const service = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
   if (!url || !anon || !service) return respond({ error: 'Server configuration missing' }, 500);
-  const userClient = createClient(url, anon, { global: { headers: { Authorization: authorization } }, auth: { persistSession: false } });
+
+  const userClient = createClient(url, anon, {
+    global: { headers: { Authorization: authorization } },
+    auth: { persistSession: false },
+  });
   const admin = createClient(url, service, { auth: { persistSession: false } });
   const { data: auth, error: authError } = await userClient.auth.getUser();
   if (authError || !auth.user) return respond({ error: 'Invalid session' }, 401);
+
   let body: { kind?: string; event_id?: string; event_type?: string; message?: string };
-  try { body = await request.json(); } catch { return respond({ error: 'Invalid JSON' }, 400); }
-  if (!['heartbeat', 'emergency'].includes(body.kind ?? '')
-    || (body.event_id !== undefined && !/^[0-9a-f-]{36}$/i.test(body.event_id))
-    || (body.kind === 'emergency' && !body.event_id)
-    || (body.kind === 'heartbeat' && !body.event_id && !['thinking_of_you', 'hug', 'kiss', 'good_morning', 'good_night', 'missing_you', 'custom'].includes(body.event_type ?? ''))
-    || (body.message !== undefined && (typeof body.message !== 'string' || body.message.length > 240))) return respond({ error: 'Invalid request' }, 400);
+  try {
+    body = await request.json();
+  } catch {
+    return respond({ error: 'Invalid JSON' }, 400);
+  }
+
+  const trimmedMessage = typeof body.message === 'string' ? body.message.trim() : undefined;
+  if (
+    !['heartbeat', 'emergency', 'call'].includes(body.kind ?? '')
+    || (body.event_id !== undefined && !UUID_RE.test(body.event_id))
+    || ((body.kind === 'emergency' || body.kind === 'call') && !body.event_id)
+    || (body.kind === 'heartbeat' && !body.event_id && !HEARTBEAT_TYPES.has(body.event_type ?? ''))
+    || (body.message !== undefined && (typeof body.message !== 'string' || body.message.length > 240))
+    || (body.kind === 'heartbeat' && !body.event_id && body.event_type === 'custom' && !trimmedMessage)
+  ) {
+    return respond({ error: 'Invalid request' }, 400);
+  }
 
   let recipient: string;
   let title: string;
   let message: string;
+  let channelId = 'moments';
+  let sound = 'nearus_moment.wav';
+  let categoryId = 'moment';
+  let interruptionLevel: 'active' | 'time-sensitive' | 'critical' = 'active';
   let sourceId = body.event_id ?? '';
   let createdByRequest = false;
+  let extraData: Record<string, string> = {};
+
   if (body.kind === 'heartbeat') {
     if (!sourceId) {
-      const { data: createdId, error: createError } = await userClient.rpc('send_heartbeat', { event_kind: body.event_type, message_text: body.message ?? null });
+      const { data: createdId, error: createError } = await userClient.rpc('send_heartbeat', {
+        event_kind: body.event_type,
+        message_text: body.event_type === 'custom' ? trimmedMessage : null,
+      });
       if (createError) return respond({ error: createError.message }, 400);
       if (typeof createdId !== 'string') return respond({ error: 'Could not save heartbeat' }, 500);
       sourceId = createdId;
       createdByRequest = true;
     }
-    const { data: event } = await admin.from('heartbeat_events').select('id,sender_id,receiver_id,event_type,message').eq('id', sourceId).maybeSingle();
-    if (!event || event.sender_id !== auth.user.id) return respond({ error: 'Event not found' }, 404);
+    let { data: event, error: eventError } = await admin
+      .from('heartbeat_events')
+      .select('id,sender_id,receiver_id,event_type,message')
+      .eq('id', sourceId)
+      .maybeSingle();
+    if (!event) {
+      // Fallback via user JWT (RLS grants sender SELECT on their own heartbeat_events row).
+      const userRes = await userClient
+        .from('heartbeat_events')
+        .select('id,sender_id,receiver_id,event_type,message')
+        .eq('id', sourceId)
+        .maybeSingle();
+      if (userRes.data) {
+        event = userRes.data;
+        eventError = null;
+      } else if (userRes.error && !eventError) {
+        eventError = userRes.error;
+      }
+    }
+    if (eventError) {
+      return respond({ error: `Heartbeat lookup failed: ${eventError.message}`, code: eventError.code }, 500);
+    }
+    if (!event || event.sender_id !== auth.user.id) {
+      return respond({ error: `Event not found (id=${sourceId})` }, 404);
+    }
     recipient = event.receiver_id;
-    const names: Record<string, string> = { thinking_of_you: 'is thinking of you', hug: 'sent you a hug', kiss: 'sent you a kiss', good_morning: 'said good morning', good_night: 'said good night', missing_you: 'misses you' };
     const { data: profile } = await admin.from('profiles').select('display_name').eq('id', auth.user.id).maybeSingle();
-    title = 'NearUs';
-    message = event.event_type === 'custom'
-      ? `${profile?.display_name ?? 'Your partner'}: ${event.message ?? 'sent you a message'}`
-      : (profile?.display_name ?? 'Your partner') + ' ' + (names[event.event_type] ?? 'sent you a message');
+    const senderName = (profile?.display_name ?? 'Your partner').trim().split(' ')[0] || 'Your partner';
+
+    const copyMap: Record<string, { title: string; body: string; channel: string; sound: string; category: string }> = {
+      thinking_of_you: {
+        title: `${senderName} is thinking of you`,
+        body: 'A quiet little tap — just to let you know you’re on their mind.',
+        channel: 'heartbeats',
+        sound: 'nearus_heartbeat.wav',
+        category: 'heartbeat',
+      },
+      hug: {
+        title: `Warm hug from ${senderName}`,
+        body: 'Holding you close across the miles.',
+        channel: 'heartbeats',
+        sound: 'nearus_heartbeat.wav',
+        category: 'heartbeat',
+      },
+      kiss: {
+        title: `A kiss from ${senderName}`,
+        body: 'Sending a soft kiss your way right now.',
+        channel: 'heartbeats',
+        sound: 'nearus_heartbeat.wav',
+        category: 'heartbeat',
+      },
+      missing_you: {
+        title: `${senderName} misses you`,
+        body: 'Counting down until you’re in the same room again.',
+        channel: 'heartbeats',
+        sound: 'nearus_heartbeat.wav',
+        category: 'heartbeat',
+      },
+      good_morning: {
+        title: `Good morning from ${senderName}`,
+        body: 'Hope your day starts soft, warm, and bright.',
+        channel: 'moments',
+        sound: 'nearus_moment.wav',
+        category: 'moment',
+      },
+      good_night: {
+        title: `Good night from ${senderName}`,
+        body: 'Rest easy. Always close, even while you sleep.',
+        channel: 'moments',
+        sound: 'nearus_moment.wav',
+        category: 'moment',
+      },
+    };
+
+    if (event.event_type === 'custom') {
+      title = `Note from ${senderName}`;
+      message = event.message ? `“${event.message}”` : 'Sent you a private note.';
+      channelId = 'moments';
+      sound = 'nearus_moment.wav';
+      categoryId = 'moment';
+    } else {
+      const meta = copyMap[event.event_type];
+      title = meta?.title ?? `${senderName} reached out`;
+      message = meta?.body ?? 'Sent you a quiet moment on NearUs.';
+      channelId = meta?.channel ?? 'heartbeats';
+      sound = meta?.sound ?? 'nearus_heartbeat.wav';
+      categoryId = meta?.category ?? 'heartbeat';
+    }
+    extraData = { event_type: event.event_type, partner_name: senderName };
+  } else if (body.kind === 'call') {
+    const { data: call, error: callError } = await admin
+      .from('call_sessions')
+      .select('id,caller_id,callee_id,call_type,status')
+      .eq('id', sourceId)
+      .maybeSingle();
+    if (callError) return respond({ error: `Call lookup failed: ${callError.message}`, code: callError.code }, 500);
+    if (!call || call.caller_id !== auth.user.id || call.status !== 'ringing') {
+      return respond({ error: 'Ringing call not found' }, 404);
+    }
+    const { data: profile } = await admin.from('profiles').select('display_name').eq('id', auth.user.id).maybeSingle();
+    const callerName = (profile?.display_name ?? 'Your partner').trim().split(' ')[0] || 'Your partner';
+    recipient = call.callee_id;
+    title = call.call_type === 'video' ? `${callerName} is video calling` : `${callerName} is calling`;
+    message = 'Tap Answer to connect privately on NearUs.';
+    channelId = 'calls';
+    sound = 'nearus_moment.wav';
+    categoryId = 'call';
+    interruptionLevel = 'time-sensitive';
+    extraData = { call_id: call.id, call_type: call.call_type, partner_name: callerName };
   } else {
-    const { data: event } = await admin.from('emergency_events').select('id,actor_id,session_id,event_type').eq('id', sourceId).maybeSingle();
-    if (!event || event.actor_id !== auth.user.id || event.event_type !== 'activated') return respond({ error: 'Event not found' }, 404);
-    const { data: session } = await admin.from('emergency_sessions').select('id,activated_by,couple_id,status,activation_level').eq('id', event.session_id).maybeSingle();
-    if (!session || session.activated_by !== auth.user.id || session.status !== 'active' || !session.couple_id) return respond({ error: 'Active paired emergency not found' }, 404);
-    const { data: couple } = await admin.from('couples').select('user_one,user_two,status').eq('id', session.couple_id).maybeSingle();
+    const { data: event, error: emEventError } = await admin
+      .from('emergency_events')
+      .select('id,actor_id,session_id,event_type')
+      .eq('id', sourceId)
+      .maybeSingle();
+    if (emEventError) return respond({ error: `Emergency lookup failed: ${emEventError.message}`, code: emEventError.code }, 500);
+    if (!event || event.actor_id !== auth.user.id || event.event_type !== 'activated') {
+      return respond({ error: 'Event not found' }, 404);
+    }
+    const { data: session } = await admin
+      .from('emergency_sessions')
+      .select('id,activated_by,couple_id,status,activation_level')
+      .eq('id', event.session_id)
+      .maybeSingle();
+    if (!session || session.activated_by !== auth.user.id || session.status !== 'active' || !session.couple_id) {
+      return respond({ error: 'Active paired emergency not found' }, 404);
+    }
+    const { data: couple } = await admin
+      .from('couples')
+      .select('user_one,user_two,status')
+      .eq('id', session.couple_id)
+      .maybeSingle();
     if (!couple || couple.status !== 'active') return respond({ error: 'Active pairing not found' }, 409);
+    const { data: profile } = await admin.from('profiles').select('display_name').eq('id', auth.user.id).maybeSingle();
+    const senderName = (profile?.display_name ?? 'Your partner').trim().split(' ')[0] || 'Your partner';
     recipient = couple.user_one === auth.user.id ? couple.user_two : couple.user_one;
-    title = session.activation_level === 'sos' ? 'NearUs SOS alert' : 'NearUs check-in';
+    title = session.activation_level === 'sos'
+      ? `EMERGENCY · ${senderName} needs help`
+      : `${senderName} needs a check-in`;
     message = session.activation_level === 'sos'
-      ? 'Your partner activated an SOS. Open NearUs to respond.'
-      : 'Your partner sent a check-in. Open NearUs to respond.';
+      ? 'SOS triggered right now. Tap to open the live call alert & location.'
+      : 'They sent an urgent check-in. Tap to respond immediately.';
+    channelId = 'emergency';
+    sound = 'nearus_emergency.wav';
+    categoryId = 'emergency';
+    interruptionLevel = 'critical';
+    extraData = {
+      session_id: session.id,
+      activation_level: session.activation_level,
+      partner_name: senderName,
+    };
   }
-  const { data: preferences } = await admin.from('notification_preferences').select('heartbeat_enabled,emergency_enabled,quiet_hours_enabled,quiet_hours_start,quiet_hours_end,timezone').eq('user_id', recipient).maybeSingle();
-  const response = (bodyData: Record<string, unknown>, status = 200) => respond(createdByRequest ? { saved: true, event_id: sourceId, ...bodyData } : bodyData, status);
-  if (body.kind === 'heartbeat' && preferences?.heartbeat_enabled === false) return response({ sent: 0, suppressed: 'disabled' });
-  if (body.kind === 'emergency' && preferences?.emergency_enabled === false) return response({ sent: 0, suppressed: 'disabled' });
-  if (body.kind === 'heartbeat' && preferences?.quiet_hours_enabled && preferences.quiet_hours_start && preferences.quiet_hours_end) {
+
+  const { data: preferences } = await admin
+    .from('notification_preferences')
+    .select('heartbeat_enabled,emergency_enabled,quiet_hours_enabled,quiet_hours_start,quiet_hours_end,timezone')
+    .eq('user_id', recipient)
+    .maybeSingle();
+
+  const response = (bodyData: Record<string, unknown>, status = 200) =>
+    respond(createdByRequest ? { saved: true, event_id: sourceId, ...bodyData } : bodyData, status);
+
+  if (body.kind === 'heartbeat' && preferences?.heartbeat_enabled === false) {
+    return response({ sent: 0, failed: 0, suppressed: 'disabled' });
+  }
+  if (body.kind === 'emergency' && preferences?.emergency_enabled === false) {
+    return response({ sent: 0, failed: 0, suppressed: 'disabled' });
+  }
+  if (
+    body.kind === 'heartbeat'
+    && preferences?.quiet_hours_enabled
+    && preferences.quiet_hours_start
+    && preferences.quiet_hours_end
+  ) {
     try {
-      const parts = new Intl.DateTimeFormat('en-GB', { timeZone: preferences.timezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date());
+      const parts = new Intl.DateTimeFormat('en-GB', {
+        timeZone: preferences.timezone || 'UTC',
+        hour: '2-digit',
+        minute: '2-digit',
+        hourCycle: 'h23',
+      }).formatToParts(new Date());
       const part = (type: string) => Number(parts.find((item) => item.type === type)?.value ?? 0);
       const nowMinute = part('hour') * 60 + part('minute');
-      const parseTime = (value: string) => { const [hour, minute] = value.split(':').map(Number); return hour * 60 + minute; };
+      const parseTime = (value: string) => {
+        const [hour, minute] = value.split(':').map(Number);
+        return hour * 60 + minute;
+      };
       const start = parseTime(preferences.quiet_hours_start);
       const end = parseTime(preferences.quiet_hours_end);
       const quiet = start <= end ? nowMinute >= start && nowMinute < end : nowMinute >= start || nowMinute < end;
-      if (quiet) return response({ sent: 0, suppressed: 'quiet_hours' });
-    } catch { return response({ sent: 0, suppressed: 'invalid_timezone' }, createdByRequest ? 200 : 500); }
+      if (quiet) return response({ sent: 0, failed: 0, suppressed: 'quiet_hours' });
+    } catch {
+      return response({ sent: 0, failed: 0, suppressed: 'invalid_timezone' });
+    }
   }
-  const { data: devices, error } = await admin.from('device_sessions').select('push_token').eq('user_id', recipient).is('revoked_at', null).not('push_token', 'is', null);
-  if (error) return response(createdByRequest ? { sent: 0, delivery_error: 'Could not load devices' } : { error: 'Could not load devices' }, createdByRequest ? 200 : 500);
+
+  const { data: devices, error } = await admin
+    .from('device_sessions')
+    .select('push_token')
+    .eq('user_id', recipient)
+    .is('revoked_at', null)
+    .not('push_token', 'is', null);
+  if (error) {
+    return response(
+      createdByRequest ? { sent: 0, failed: 0, delivery_error: 'Could not load devices' } : { error: 'Could not load devices' },
+      createdByRequest ? 200 : 500,
+    );
+  }
+
   const tokens = [...new Set((devices ?? []).map((row) => row.push_token).filter(Boolean))];
-  if (!tokens.length) return response({ sent: 0, suppressed: 'no_registered_devices' });
-  const { data: prior, error: priorError } = await admin.from('notification_deliveries').select('push_token,status').eq('source_type', body.kind).eq('source_id', sourceId);
-  if (priorError) return response(createdByRequest ? { sent: 0, delivery_error: 'Could not check prior delivery' } : { error: 'Could not check prior delivery' }, createdByRequest ? 200 : 500);
+  if (!tokens.length) return response({ sent: 0, failed: 0, suppressed: 'no_registered_devices' });
+
+  const { data: prior, error: priorError } = await admin
+    .from('notification_deliveries')
+    .select('push_token,status')
+    .eq('source_type', body.kind)
+    .eq('source_id', sourceId);
+  if (priorError) {
+    return response(
+      createdByRequest ? { sent: 0, failed: 0, delivery_error: 'Could not check prior delivery' } : { error: 'Could not check prior delivery' },
+      createdByRequest ? 200 : 500,
+    );
+  }
+
   const sentTokens = new Set((prior ?? []).filter((row) => row.status === 'sent').map((row) => row.push_token));
   const pendingTokens = tokens.filter((token) => !sentTokens.has(token));
-  if (!pendingTokens.length) return response({ sent: 0, suppressed: 'already_delivered' });
-  const messages = pendingTokens.map((to) => ({ to, title, body: message, sound: 'default', priority: 'high', data: { kind: body.kind, event_id: sourceId } }));
+  if (!pendingTokens.length) return response({ sent: 0, failed: 0, suppressed: 'already_delivered' });
+
+  const messages = pendingTokens.map((to) => ({
+    to,
+    title,
+    body: message,
+    sound,
+    priority: 'high',
+    channelId,
+    categoryId,
+    interruptionLevel,
+    ...(body.kind === 'emergency' ? { sticky: true, badge: 1 } : {}),
+    data: { kind: body.kind, event_id: sourceId, ...extraData },
+  }));
+
   let provider: Response;
   try {
-    provider = await fetch('https://exp.host/--/api/v2/push/send', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(messages) });
+    provider = await fetch('https://exp.host/--/api/v2/push/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(messages),
+      signal: AbortSignal.timeout(10_000),
+    });
   } catch {
-    return response(createdByRequest ? { sent: 0, delivery_error: 'Push provider could not be reached' } : { error: 'Push provider could not be reached' }, createdByRequest ? 200 : 502);
+    const retryAt = new Date(Date.now() + 60_000).toISOString();
+    await admin.from('notification_deliveries').upsert(
+      messages.map((msg) => ({
+        source_type: body.kind,
+        source_id: sourceId,
+        recipient_id: recipient,
+        push_token: msg.to,
+        status: 'failed',
+        error_message: 'Push provider unreachable',
+        attempts: 1,
+        next_retry_at: retryAt,
+      })),
+      { onConflict: 'source_type,source_id,push_token' },
+    );
+    return response(
+      createdByRequest ? { sent: 0, failed: messages.length, delivery_error: 'Push provider could not be reached' } : { error: 'Push provider could not be reached' },
+      createdByRequest ? 200 : 502,
+    );
   }
+
   const result = await provider.json().catch(() => null);
-  if (!provider.ok || !result) return response(createdByRequest ? { sent: 0, delivery_error: 'Push provider request failed' } : { error: 'Push provider request failed' }, createdByRequest ? 200 : 502);
+  if (!provider.ok || !result) {
+    return response(
+      createdByRequest ? { sent: 0, failed: messages.length, delivery_error: 'Push provider request failed' } : { error: 'Push provider request failed' },
+      createdByRequest ? 200 : 502,
+    );
+  }
+
   const tickets = Array.isArray(result?.data) ? result.data : [];
   const sent = tickets.filter((ticket) => ticket?.status === 'ok').length;
-  const rows = messages.map((message, index) => ({
-    source_type: body.kind,
-    source_id: sourceId,
-    recipient_id: recipient,
-    push_token: message.to,
-    status: tickets[index]?.status === 'ok' ? 'sent' : 'failed',
-    provider_ticket_id: tickets[index]?.id ?? null,
-    error_message: tickets[index]?.message ?? tickets[index]?.details?.error ?? null,
-  }));
-  const { error: auditError } = await admin.from('notification_deliveries').upsert(rows, { onConflict: 'source_type,source_id,push_token' });
-  if (auditError) return response(createdByRequest ? { sent, failed: messages.length - sent, delivery_error: 'Could not save delivery audit' } : { sent, failed: messages.length - sent, tickets, audit_error: 'Could not save delivery audit' });
-  return response({ sent, failed: messages.length - sent, tickets });
+  const staleTokens: string[] = [];
+  const retryAt = new Date(Date.now() + 60_000).toISOString();
+
+  const rows = messages.map((msg, index) => {
+    const ticket = tickets[index];
+    const isOk = ticket?.status === 'ok';
+    const errCode = ticket?.details?.error;
+    const isPermanent = errCode === 'DeviceNotRegistered';
+    if (!isOk && isPermanent) staleTokens.push(msg.to);
+    return {
+      source_type: body.kind,
+      source_id: sourceId,
+      recipient_id: recipient,
+      push_token: msg.to,
+      status: isOk ? 'sent' : 'failed',
+      provider_ticket_id: ticket?.id ?? null,
+      error_message: ticket?.message ?? errCode ?? null,
+      attempts: 1,
+      next_retry_at: isOk || isPermanent ? null : retryAt,
+    };
+  });
+
+  if (staleTokens.length) {
+    await admin
+      .from('device_sessions')
+      .update({ revoked_at: new Date().toISOString() })
+      .eq('user_id', recipient)
+      .in('push_token', staleTokens)
+      .is('revoked_at', null);
+  }
+
+  const { error: auditError } = await admin
+    .from('notification_deliveries')
+    .upsert(rows, { onConflict: 'source_type,source_id,push_token' });
+  if (auditError) {
+    return response(
+      createdByRequest
+        ? { sent, failed: messages.length - sent, delivery_error: 'Could not save delivery audit' }
+        : { sent, failed: messages.length - sent, tickets, audit_error: 'Could not save delivery audit' },
+    );
+  }
+
+  return response({ sent, failed: messages.length - sent, tickets, revoked_stale_devices: staleTokens.length });
 });

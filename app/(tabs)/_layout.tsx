@@ -1,29 +1,293 @@
-import { Platform } from 'react-native';
-import { Tabs } from 'expo-router';
-import { Ionicons } from '@expo/vector-icons';
-import { colors } from '@/theme/tokens';
+import { useEffect, useRef, useState } from 'react';
+import { Animated, Keyboard, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Tabs, router, type Href } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
+import { NavIcon, type NavIconName } from '@/components/ui/NavIcon';
+import { sendHeartbeat } from '@/services/pairing';
+import { readCachedAccount } from '@/services/sessionCache';
+import { successHaptic, tapHaptic } from '@/services/haptics';
+import { Alert } from '@/services/alert';
+import { colors, elevation, fontFamily } from '@/theme/tokens';
+
+type TabMeta = {
+  label: string;
+  icon: NavIconName;
+};
+
+const TAB_META: Record<string, TabMeta> = {
+  index: { label: 'Home', icon: 'home' },
+  orbit: { label: 'Orbit', icon: 'orbit' },
+  connect: { label: 'Connect', icon: 'connect' },
+  live: { label: 'Live', icon: 'live' },
+};
+
+const VISIBLE_ORDER = ['index', 'orbit', 'heart-action', 'connect', 'live'] as const;
+
+function CenterHeartButton({ onNotify }: { onNotify: (msg: string) => void }) {
+  const scale = useRef(new Animated.Value(1)).current;
+  const busyRef = useRef(false);
+
+  const onPress = async () => {
+    if (busyRef.current) return;
+    tapHaptic();
+    Animated.sequence([
+      Animated.timing(scale, { toValue: 0.88, duration: 80, useNativeDriver: true }),
+      Animated.spring(scale, { toValue: 1, damping: 15, stiffness: 280, useNativeDriver: true }),
+    ]).start();
+
+    const cached = await readCachedAccount();
+    if (!cached?.partnerId) {
+      router.push('/(tabs)/connect' as unknown as Href);
+      return;
+    }
+    busyRef.current = true;
+    try {
+      await sendHeartbeat('thinking_of_you');
+      successHaptic();
+      onNotify(`Sent to ${cached.partnerName?.trim().split(' ')[0] ?? 'your partner'}`);
+    } catch (error) {
+      Alert.alert('Could not send', error instanceof Error ? error.message : 'Please try again.');
+    } finally {
+      busyRef.current = false;
+    }
+  };
+
+  return (
+    <Animated.View style={[styles.centerSlot, { transform: [{ scale }] }]}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Send thinking of you"
+        onPress={() => void onPress()}
+        style={styles.centerButton}
+      >
+        <NavIcon name="heart" size={30} color={colors.accent} active />
+      </Pressable>
+    </Animated.View>
+  );
+}
+
+function FloatingTabBar({ state, navigation }: BottomTabBarProps) {
+  const insets = useSafeAreaInsets();
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const toastOpacity = useRef(new Animated.Value(0)).current;
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    const showEvt = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvt = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const s = Keyboard.addListener(showEvt, () => setKeyboardOpen(true));
+    const h = Keyboard.addListener(hideEvt, () => setKeyboardOpen(false));
+    return () => {
+      s.remove();
+      h.remove();
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+    };
+  }, []);
+
+  const showToast = (message: string) => {
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    setToast(message);
+    Animated.timing(toastOpacity, { toValue: 1, duration: 150, useNativeDriver: true }).start();
+    toastTimer.current = setTimeout(() => {
+      Animated.timing(toastOpacity, { toValue: 0, duration: 200, useNativeDriver: true }).start(({ finished }) => {
+        if (finished) setToast(null);
+      });
+    }, 1800);
+  };
+
+  if (keyboardOpen) return null;
+
+  const bottomOffset = Math.max(insets.bottom + 8, 14);
+
+  return (
+    <View style={[styles.floatingWrap, { bottom: bottomOffset }]} pointerEvents="box-none">
+      {toast ? (
+        <Animated.View pointerEvents="none" style={[styles.toastPill, { opacity: toastOpacity }]}>
+          <View style={styles.toastDot} />
+          <Text style={styles.toastText} numberOfLines={1}>{toast}</Text>
+        </Animated.View>
+      ) : null}
+
+      <View style={styles.pillBar}>
+        {/* Whisper-thin glass highlight across top center of pill */}
+        <View pointerEvents="none" style={styles.topSheen} />
+
+        {VISIBLE_ORDER.map((name) => {
+          if (name === 'heart-action') {
+            return <CenterHeartButton key={name} onNotify={showToast} />;
+          }
+
+          const routeIndex = state.routes.findIndex((r) => r.name === name);
+          const route = routeIndex >= 0 ? state.routes[routeIndex] : null;
+          if (!route) return null;
+
+          const focused = state.index === routeIndex;
+          const meta = TAB_META[name];
+
+          const onPress = () => {
+            tapHaptic();
+            const event = navigation.emit({
+              type: 'tabPress',
+              target: route.key,
+              canPreventDefault: true,
+            });
+            if (!focused && !event.defaultPrevented) {
+              navigation.navigate(route.name);
+            }
+          };
+
+          return (
+            <Pressable
+              key={route.key}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: focused }}
+              accessibilityLabel={meta.label}
+              onPress={onPress}
+              style={styles.tabSlot}
+            >
+              <View style={[styles.tabPill, focused && styles.tabPillActive]}>
+                <NavIcon
+                  name={meta.icon}
+                  size={19}
+                  color={focused ? colors.accent : '#7A908A'}
+                  active={focused}
+                />
+                <Text style={[styles.tabLabel, focused && styles.tabLabelActive]} numberOfLines={1}>
+                  {meta.label}
+                </Text>
+              </View>
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
 
 export default function TabsLayout() {
   return (
-    <Tabs screenOptions={{
-      headerShown: false,
-      tabBarActiveTintColor: colors.lime,
-      tabBarInactiveTintColor: colors.textMuted,
-      tabBarHideOnKeyboard: true,
-      tabBarLabelStyle: { fontSize: 10, fontWeight: '700' },
-      tabBarStyle: {
-        height: Platform.OS === 'ios' ? 82 : 66,
-        paddingTop: 8,
-        paddingBottom: Platform.OS === 'ios' ? 22 : 8,
-        backgroundColor: '#111C19',
-        borderTopColor: colors.border,
-        elevation: 18,
-      },
-    }}>
-      <Tabs.Screen name="index" options={{ title: 'Home', tabBarIcon: ({ color, size }) => <Ionicons name="heart-outline" color={color} size={size} /> }} />
-      <Tabs.Screen name="orbit" options={{ title: 'Orbit', tabBarIcon: ({ color, size }) => <Ionicons name="navigate-outline" color={color} size={size} /> }} />
-      <Tabs.Screen name="memories" options={{ title: 'Memories', tabBarIcon: ({ color, size }) => <Ionicons name="images-outline" color={color} size={size} /> }} />
-      <Tabs.Screen name="settings" options={{ title: 'Settings', tabBarIcon: ({ color, size }) => <Ionicons name="settings-outline" color={color} size={size} /> }} />
-    </Tabs>
+    <View style={styles.tabsRoot}>
+      <Tabs
+        tabBar={(props) => <FloatingTabBar {...props} />}
+        screenOptions={{
+          headerShown: false,
+          sceneStyle: { backgroundColor: colors.background },
+          animation: 'fade',
+          transitionSpec: { animation: 'timing', config: { duration: 150 } },
+        }}
+      >
+        <Tabs.Screen name="index" />
+        <Tabs.Screen name="orbit" />
+        <Tabs.Screen name="heart-action" />
+        <Tabs.Screen name="connect" />
+        <Tabs.Screen name="live" />
+        <Tabs.Screen name="settings" options={{ href: null }} />
+        <Tabs.Screen name="memories" options={{ href: null }} />
+      </Tabs>
+    </View>
   );
 }
+
+const styles = StyleSheet.create({
+  tabsRoot: {
+    flex: 1,
+    backgroundColor: colors.background,
+  },
+  floatingWrap: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    alignItems: 'center',
+    gap: 10,
+  },
+  toastPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 18,
+    backgroundColor: 'rgba(11, 20, 18, 0.96)',
+    borderWidth: 1,
+    borderColor: 'rgba(45, 212, 191, 0.30)',
+    overflow: 'hidden',
+  },
+  toastDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: colors.accent,
+  },
+  toastText: {
+    fontFamily: fontFamily.medium,
+    color: colors.text,
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  pillBar: {
+    width: '100%',
+    maxWidth: 420,
+    height: 62,
+    borderRadius: 31,
+    backgroundColor: 'rgba(10, 18, 17, 0.97)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.09)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 7,
+    overflow: 'hidden',
+    ...elevation.floating,
+  },
+  topSheen: {
+    position: 'absolute',
+    top: 0,
+    left: 44,
+    right: 44,
+    height: 1,
+    backgroundColor: 'rgba(255, 255, 255, 0.14)',
+  },
+  tabSlot: {
+    flex: 1,
+    height: 50,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tabPill: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+    height: 44,
+    minWidth: 56,
+    paddingHorizontal: 9,
+    borderRadius: 22,
+    overflow: 'hidden',
+  },
+  tabPillActive: {
+    backgroundColor: 'rgba(45, 212, 191, 0.11)',
+  },
+  tabLabel: {
+    fontFamily: fontFamily.medium,
+    fontSize: 10,
+    fontWeight: '500',
+    letterSpacing: 0.15,
+    color: '#7A908A',
+  },
+  tabLabelActive: {
+    color: colors.text,
+    fontWeight: '600',
+  },
+  centerSlot: {
+    width: 58,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  centerButton: {
+    width: 52,
+    height: 50,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+});

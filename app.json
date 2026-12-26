@@ -12,17 +12,40 @@
       "fallbackToCacheTimeout": 0
     },
     "orientation": "portrait",
-    "userInterfaceStyle": "automatic",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#09100F",
     "newArchEnabled": true,
     "plugins": [
       "expo-router",
       "expo-secure-store",
-      "expo-notifications",
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/logo-mark-mono.png",
+          "color": "#2DD4BF",
+          "sounds": [
+            "./assets/sounds/nearus_moment.wav",
+            "./assets/sounds/nearus_heartbeat.wav",
+            "./assets/sounds/nearus_emergency.wav"
+          ]
+        }
+      ],
       "expo-image-picker",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "NearUs uses your camera for QR pairing scans and video calls you start or accept.",
+          "microphonePermission": "NearUs uses your microphone for voice and video calls you start or accept."
+        }
+      ],
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "NearUs uses your location to share your current place with your partner when you turn sharing on."
+          "locationWhenInUsePermission": "NearUs uses your location to share your current place with your partner when you turn sharing on.",
+          "locationAlwaysAndWhenInUsePermission": "NearUs uses background location only when you explicitly turn on background Orbit sharing.",
+          "locationAlwaysPermission": "NearUs uses background location only when you explicitly turn on background Orbit sharing.",
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
         }
       ]
     ],
@@ -31,13 +54,32 @@
     },
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "app.nearus.mobile"
+      "bundleIdentifier": "app.nearus.mobile",
+      "infoPlist": {
+        "UIBackgroundModes": ["location"]
+      }
     },
     "android": {
       "package": "app.nearus.mobile",
+      "backgroundColor": "#09100F",
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_BACKGROUND_LOCATION",
+        "FOREGROUND_SERVICE",
+        "FOREGROUND_SERVICE_LOCATION",
+        "POST_NOTIFICATIONS",
+        "USE_FULL_SCREEN_INTENT",
+        "ACCESS_NOTIFICATION_POLICY",
+        "VIBRATE",
+        "WAKE_LOCK",
+        "DISABLE_KEYGUARD",
+        "CAMERA",
+        "RECORD_AUDIO"
+      ],
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#101817"
+        "backgroundColor": "#0B1211"
       }
     },
     "extra": {

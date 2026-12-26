@@ -1,71 +1,223 @@
 import { useEffect, useRef, useState } from 'react';
-import { Animated, Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
-import { AlertRequest, subscribeToAppAlerts } from '@/services/alert';
-import { colors, radius, spacing } from '@/theme/tokens';
+import { Animated, Easing, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { AlertRequest, dismissActiveAlert, subscribeToAppAlerts } from '@/services/alert';
+import { useReducedMotion } from '@/hooks/useReducedMotion';
+import { colors, elevation, fontFamily } from '@/theme/tokens';
 
 export function AppAlertHost() {
   const [request, setRequest] = useState<AlertRequest | null>(null);
+  const reduced = useReducedMotion();
+  const insets = useSafeAreaInsets();
   const opacity = useRef(new Animated.Value(0)).current;
-  const scale = useRef(new Animated.Value(0.94)).current;
+  const scale = useRef(new Animated.Value(0.96)).current;
+  const translateY = useRef(new Animated.Value(8)).current;
 
   useEffect(() => subscribeToAppAlerts(setRequest), []);
+
   useEffect(() => {
     if (!request) return;
+    if (reduced) {
+      opacity.setValue(1);
+      scale.setValue(1);
+      translateY.setValue(0);
+      return;
+    }
     opacity.setValue(0);
-    scale.setValue(0.94);
+    scale.setValue(0.96);
+    translateY.setValue(8);
     Animated.parallel([
-      Animated.timing(opacity, { toValue: 1, duration: 180, useNativeDriver: true }),
-      Animated.spring(scale, { toValue: 1, damping: 20, stiffness: 240, mass: 0.8, useNativeDriver: true }),
+      Animated.timing(opacity, {
+        toValue: 1,
+        duration: 150,
+        easing: Easing.out(Easing.quad),
+        useNativeDriver: true,
+      }),
+      Animated.spring(scale, {
+        toValue: 1,
+        damping: 22,
+        stiffness: 300,
+        mass: 0.8,
+        useNativeDriver: true,
+      }),
+      Animated.timing(translateY, {
+        toValue: 0,
+        duration: 180,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }),
     ]).start();
-  }, [request?.id, opacity, scale]);
+  }, [request?.id, opacity, scale, translateY, reduced]);
 
   if (!request) return null;
-  const dismiss = () => setRequest(null);
+  const dismiss = () => dismissActiveAlert(request.id);
+  const isRow = request.buttons.length <= 2;
 
-  return <Modal visible transparent animationType="none" statusBarTranslucent onRequestClose={() => { if (request.cancelable) dismiss(); }}>
-    <View style={styles.root}>
-      <Animated.View pointerEvents="none" style={[styles.scrim, { opacity: opacity.interpolate({ inputRange: [0, 1], outputRange: [0, 0.68] }) }]} />
-      <Pressable style={StyleSheet.absoluteFill} accessibilityRole="button" accessibilityLabel="Close dialog" onPress={() => { if (request.cancelable) dismiss(); }} />
-      <Animated.View accessibilityViewIsModal accessibilityRole="alert" style={[styles.card, { opacity, transform: [{ scale }] }]}>
-        <View style={styles.mark}><View style={styles.ring} /><View style={[styles.ring, styles.ringOverlap]} /></View>
-        <Text style={styles.title}>{request.title}</Text>
-        {request.message ? <Text style={styles.message}>{request.message}</Text> : null}
-        <View style={styles.actions}>
-          {request.buttons.map((button, index) => {
-            const primary = button.style !== 'cancel' && button.style !== 'destructive' && index === request.buttons.length - 1;
-            return <Pressable
-              key={`${button.text}-${index}`}
-              accessibilityRole="button"
-              onPress={() => {
-                dismiss();
-                if (button.onPress) setTimeout(() => button.onPress?.(), 0);
-              }}
-              style={({ pressed }) => [styles.button, primary && styles.primaryButton, button.style === 'destructive' && styles.destructiveButton, pressed && styles.pressed]}
-            >
-              <Text style={[styles.buttonText, primary && styles.primaryText, button.style === 'destructive' && styles.destructiveText]}>{button.text}</Text>
-            </Pressable>;
-          })}
-        </View>
-      </Animated.View>
-    </View>
-  </Modal>;
+  return (
+    <Modal
+      visible
+      transparent
+      animationType="none"
+      statusBarTranslucent
+      onRequestClose={() => { if (request.cancelable) dismiss(); }}
+    >
+      <View style={[styles.root, { paddingBottom: Math.max(insets.bottom + 16, 24) }]}>
+        <Animated.View pointerEvents="none" style={[styles.scrim, { opacity }]} />
+        <Pressable
+          style={StyleSheet.absoluteFill}
+          accessibilityRole="button"
+          accessibilityLabel="Close dialog"
+          onPress={() => { if (request.cancelable) dismiss(); }}
+        />
+
+        <Animated.View
+          accessibilityViewIsModal
+          accessibilityRole="alert"
+          style={[
+            styles.card,
+            { opacity, transform: [{ translateY }, { scale }] },
+          ]}
+        >
+          <View style={styles.copy}>
+            <Text style={styles.title}>{request.title}</Text>
+            {request.message ? <Text style={styles.message}>{request.message}</Text> : null}
+          </View>
+
+          <View style={[styles.actions, isRow && styles.actionsRow]}>
+            {request.buttons.map((button, index) => {
+              const isDestructive = button.style === 'destructive';
+              const isCancel = button.style === 'cancel';
+              const isPrimary = !isCancel && !isDestructive && index === request.buttons.length - 1;
+              return (
+                <Pressable
+                  key={`${button.text}-${index}`}
+                  accessibilityRole="button"
+                  onPress={() => {
+                    dismiss();
+                    if (button.onPress) setTimeout(() => button.onPress?.(), 0);
+                  }}
+                  style={({ pressed }) => [
+                    styles.button,
+                    isRow && styles.buttonRow,
+                    isPrimary && styles.primaryButton,
+                    isDestructive && styles.destructiveButton,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Text
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.85}
+                    style={[
+                      styles.buttonText,
+                      isCancel && styles.cancelText,
+                      isPrimary && styles.primaryText,
+                      isDestructive && styles.destructiveText,
+                    ]}
+                  >
+                    {button.text}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </Animated.View>
+      </View>
+    </Modal>
+  );
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
-  scrim: { ...StyleSheet.absoluteFillObject, backgroundColor: '#030807' },
-  card: { width: '100%', maxWidth: 440, backgroundColor: colors.surface, borderRadius: 28, borderWidth: 1, borderColor: colors.border, padding: spacing.lg, shadowColor: '#000', shadowOpacity: 0.35, shadowRadius: 30, shadowOffset: { width: 0, height: 16 }, elevation: 18 },
-  mark: { width: 44, height: 44, borderRadius: 22, backgroundColor: colors.surfaceRaised, borderWidth: 1, borderColor: colors.border, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginBottom: 16 },
-  ring: { width: 17, height: 17, borderRadius: 9, borderWidth: 2, borderColor: colors.accent, marginHorizontal: -2 },
-  ringOverlap: { borderColor: colors.lime },
-  title: { color: colors.text, fontSize: 20, lineHeight: 27, fontWeight: '800', letterSpacing: -0.3, fontFamily: Platform.OS === 'android' ? 'sans-serif' : undefined },
-  message: { color: colors.textMuted, fontSize: 14, lineHeight: 21, marginTop: 8, fontFamily: Platform.OS === 'android' ? 'sans-serif' : undefined },
-  actions: { gap: 9, marginTop: 22 },
-  button: { minHeight: 48, paddingHorizontal: 16, alignItems: 'center', justifyContent: 'center', borderRadius: radius.md, backgroundColor: colors.surfaceRaised, borderWidth: 1, borderColor: colors.border },
-  primaryButton: { backgroundColor: colors.lime, borderColor: colors.lime },
-  destructiveButton: { backgroundColor: '#351F1F', borderColor: '#663333' },
-  buttonText: { color: colors.text, fontSize: 14, fontWeight: '700', textAlign: 'center', fontFamily: Platform.OS === 'android' ? 'sans-serif' : undefined },
-  primaryText: { color: colors.background },
-  destructiveText: { color: '#FFB5AF' },
-  pressed: { transform: [{ scale: 0.98 }], opacity: 0.88 },
+  root: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 24,
+  },
+  scrim: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(4, 9, 8, 0.72)',
+  },
+  card: {
+    width: '100%',
+    maxWidth: 336,
+    backgroundColor: 'rgba(14, 24, 22, 0.98)',
+    borderRadius: 24,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.10)',
+    paddingHorizontal: 20,
+    paddingTop: 20,
+    paddingBottom: 18,
+    overflow: 'hidden',
+    ...elevation.floating,
+  },
+  copy: {
+    gap: 6,
+  },
+  title: {
+    fontFamily: fontFamily.medium,
+    color: colors.text,
+    fontSize: 17,
+    lineHeight: 23,
+    fontWeight: '600',
+    letterSpacing: -0.25,
+  },
+  message: {
+    fontFamily: fontFamily.regular,
+    color: colors.textMuted,
+    fontSize: 13.5,
+    lineHeight: 19.5,
+  },
+  actions: {
+    gap: 8,
+    marginTop: 18,
+  },
+  actionsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  button: {
+    height: 44,
+    paddingHorizontal: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 14,
+    backgroundColor: 'rgba(255, 255, 255, 0.05)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.09)',
+    overflow: 'hidden',
+  },
+  buttonRow: {
+    flex: 1,
+  },
+  primaryButton: {
+    backgroundColor: 'rgba(45, 212, 191, 0.14)',
+    borderColor: 'rgba(45, 212, 191, 0.34)',
+  },
+  destructiveButton: {
+    backgroundColor: colors.dangerSurface,
+    borderColor: colors.dangerBorder,
+  },
+  buttonText: {
+    fontFamily: fontFamily.medium,
+    color: '#DCE6E2',
+    fontSize: 14,
+    fontWeight: '600',
+    textAlign: 'center',
+  },
+  cancelText: {
+    color: colors.textMuted,
+    fontWeight: '500',
+  },
+  primaryText: {
+    color: colors.accent,
+  },
+  destructiveText: {
+    color: colors.dangerText,
+  },
+  pressed: {
+    opacity: 0.78,
+    transform: [{ scale: 0.98 }],
+  },
 });

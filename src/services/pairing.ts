@@ -34,13 +34,20 @@ export async function loadPairing(userId: string) {
   if (!data) return null;
 
   const partnerId = data.user_one === userId ? data.user_two : data.user_one;
-  const { data: partner, error: profileError } = await supabase
+  // Use maybeSingle() so a missing partner profile row never breaks loading the whole Home screen.
+  const { data: partner } = await supabase
     .from('profiles')
     .select('display_name,avatar_url')
     .eq('id', partnerId)
-    .single();
-  if (profileError) throw profileError;
-  return { pairing: data as Pairing, partner };
+    .maybeSingle();
+
+  return {
+    pairing: data as Pairing,
+    partner: (partner ?? { display_name: 'Your partner', avatar_url: null }) as {
+      display_name: string;
+      avatar_url: string | null;
+    },
+  };
 }
 
 export async function createInvitation() {
@@ -73,9 +80,41 @@ export async function sendHeartbeat(eventKind: HeartbeatType, message?: string) 
   const { data, error } = await supabase.functions.invoke('dispatch-notification', {
     body: { kind: 'heartbeat', event_type: eventKind, ...(message === undefined ? {} : { message }) },
   });
-  if (error) throw error;
-  if (data?.saved !== true || typeof data.event_id !== 'string') throw new Error('The server did not confirm that your message was saved.');
-  return { eventId: data.event_id as string, delivery: data as { sent?: number; suppressed?: string; delivery_error?: string } };
+  if (error) {
+    let detail = '';
+    let status: number | undefined;
+    const ctx = (error as { context?: Response }).context;
+    if (ctx && typeof ctx === 'object') {
+      status = typeof ctx.status === 'number' ? ctx.status : undefined;
+      try {
+        const text = await ctx.clone().text();
+        if (text) {
+          try {
+            const parsed = JSON.parse(text) as { error?: unknown; message?: unknown };
+            detail = String(parsed.error ?? parsed.message ?? text).trim();
+          } catch {
+            detail = text.trim();
+          }
+        }
+      } catch {
+        // Ignore body read error.
+      }
+    }
+    if (status === 404 && !detail) {
+      throw new Error('The dispatch-notification Edge Function is not deployed yet on your Supabase project.');
+    }
+    if (detail) {
+      throw new Error(status ? `${detail} (HTTP ${status})` : detail);
+    }
+    throw new Error(status ? `${error.message} (HTTP ${status})` : error.message);
+  }
+  if (data?.saved !== true || typeof data.event_id !== 'string') {
+    throw new Error('The server did not confirm that your message was saved.');
+  }
+  return {
+    eventId: data.event_id as string,
+    delivery: data as { sent?: number; failed?: number; suppressed?: string; delivery_error?: string; revoked_stale_devices?: number },
+  };
 }
 
 export async function loadRecentHeartbeats(coupleId: string) {

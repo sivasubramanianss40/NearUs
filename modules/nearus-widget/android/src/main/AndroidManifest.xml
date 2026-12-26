@@ -11,5 +11,53 @@
         android:name="android.appwidget.provider"
         android:resource="@xml/nearus_widget_info" />
     </receiver>
+
+    <receiver
+      android:name="expo.modules.nearuswidget.NearUsOrbitWidgetReceiver"
+      android:exported="true"
+      android:label="@string/nearus_orbit_widget_name">
+      <intent-filter>
+        <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+      </intent-filter>
+      <meta-data
+        android:name="android.appwidget.provider"
+        android:resource="@xml/nearus_orbit_widget_info" />
+    </receiver>
+
+    <receiver
+      android:name="expo.modules.nearuswidget.NearUsEmergencyWidgetReceiver"
+      android:exported="true"
+      android:label="@string/nearus_emergency_widget_name">
+      <intent-filter>
+        <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+      </intent-filter>
+      <meta-data
+        android:name="android.appwidget.provider"
+        android:resource="@xml/nearus_emergency_widget_info" />
+    </receiver>
+
+    <receiver
+      android:name="expo.modules.nearuswidget.NearUsLastMetWidgetReceiver"
+      android:exported="true"
+      android:label="@string/nearus_last_met_widget_name">
+      <intent-filter>
+        <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+      </intent-filter>
+      <meta-data
+        android:name="android.appwidget.provider"
+        android:resource="@xml/nearus_last_met_widget_info" />
+    </receiver>
+
+    <receiver
+      android:name="expo.modules.nearuswidget.NearUsQuickWidgetReceiver"
+      android:exported="true"
+      android:label="@string/nearus_quick_widget_name">
+      <intent-filter>
+        <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+      </intent-filter>
+      <meta-data
+        android:name="android.appwidget.provider"
+        android:resource="@xml/nearus_quick_widget_info" />
+    </receiver>
   </application>
 </manifest>
