@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Easing, Keyboard, PanResponder, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, Easing, Keyboard, PanResponder, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { Tabs, router, usePathname, type Href } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
 import { NavIcon, type NavIconName } from '@/components/ui/NavIcon';
+import { NavbarSnowCap } from '@/components/ui/MomentSnowfall';
 import { sendHeartbeat } from '@/services/pairing';
 import { readCachedAccount } from '@/services/sessionCache';
 import { successHaptic, tapHaptic } from '@/services/haptics';
@@ -108,6 +109,7 @@ function FloatingTabBar({
     };
   }, [navigation, onNavigateRef]);
   const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const toastOpacity = useRef(new Animated.Value(0)).current;
@@ -157,7 +159,9 @@ function FloatingTabBar({
         </Animated.View>
       ) : null}
 
-      <View style={styles.pillBar}>
+      <View style={styles.pillOuter}>
+        <NavbarSnowCap barWidth={Math.min(420, Math.max(220, width - 32))} />
+        <View style={styles.pillBar}>
         {/* Whisper-thin glass highlight across top center of pill */}
         <View pointerEvents="none" style={styles.topSheen} />
 
@@ -208,6 +212,7 @@ function FloatingTabBar({
             </Pressable>
           );
         })}
+      </View>
       </View>
     </View>
   );
@@ -343,6 +348,12 @@ const styles = StyleSheet.create({
     color: colors.text,
     fontSize: 12,
     fontWeight: '500',
+  },
+  pillOuter: {
+    width: '100%',
+    maxWidth: 420,
+    position: 'relative',
+    alignItems: 'center',
   },
   pillBar: {
     width: '100%',
