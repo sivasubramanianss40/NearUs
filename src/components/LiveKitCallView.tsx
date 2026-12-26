@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -14,6 +14,7 @@ import {
 import { ConnectionState, Track, VideoPresets } from 'livekit-client';
 import { applyCallAudioOutput } from '@/services/livekit';
 import { tapHaptic } from '@/services/haptics';
+import { Alert } from '@/services/alert';
 import { colors, fontFamily } from '@/theme/tokens';
 
 export type LiveKitConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'error';
@@ -49,6 +50,8 @@ export function LiveKitCallView({
   onConnectionStatus,
   onRoomDisconnected,
 }: LiveKitCallViewProps) {
+  const [roomError, setRoomError] = useState<string | null>(null);
+
   return (
     <LiveKitRoom
       serverUrl={serverUrl}
@@ -77,9 +80,15 @@ export function LiveKitCallView({
           videoSimulcastLayers: [VideoPresets.h360, VideoPresets.h540],
         },
       }}
-      onConnected={() => onConnectionStatus('connected')}
+      onConnected={() => {
+        setRoomError(null);
+        onConnectionStatus('connected');
+      }}
       onDisconnected={() => onRoomDisconnected()}
-      onError={(err) => onConnectionStatus('error', err.message)}
+      onError={(err) => {
+        setRoomError(err.message || 'Could not connect to LiveKit.');
+        onConnectionStatus('error', err.message);
+      }}
     >
       <LiveKitCallStage
         isVideo={isVideo}
@@ -90,6 +99,7 @@ export function LiveKitCallView({
         partnerName={partnerName}
         partnerPhoto={partnerPhoto}
         timerText={timerText}
+        roomError={roomError}
         onFlipCamera={onFlipCamera}
         onConnectionStatus={onConnectionStatus}
       />
@@ -97,7 +107,9 @@ export function LiveKitCallView({
   );
 }
 
-type StageProps = Omit<LiveKitCallViewProps, 'serverUrl' | 'token' | 'onRoomDisconnected'>;
+type StageProps = Omit<LiveKitCallViewProps, 'serverUrl' | 'token' | 'onRoomDisconnected'> & {
+  roomError: string | null;
+};
 
 function LiveKitCallStage({
   isVideo,
@@ -108,6 +120,7 @@ function LiveKitCallStage({
   partnerName,
   partnerPhoto,
   timerText,
+  roomError,
   onFlipCamera,
   onConnectionStatus,
 }: StageProps) {
@@ -223,26 +236,36 @@ function LiveKitCallStage({
           <Text style={[styles.timerText, partnerJoined && styles.timerActive]}>
             {statusLine}
           </Text>
-          <View style={styles.hdPill}>
+          <Pressable
+            accessibilityRole="button"
+            disabled={!roomError}
+            onPress={() => {
+              if (roomError) Alert.alert('HD call connection error', roomError);
+            }}
+            style={styles.hdPill}
+          >
             <View
               style={[
                 styles.hdDot,
-                connectionState === ConnectionState.Connected && styles.hdDotLive,
-                connectionState === ConnectionState.Reconnecting && styles.hdDotWarn,
+                roomError && styles.hdDotError,
+                !roomError && connectionState === ConnectionState.Connected && styles.hdDotLive,
+                !roomError && connectionState === ConnectionState.Reconnecting && styles.hdDotWarn,
               ]}
             />
             <Text style={styles.hdPillText}>
-              {connectionState === ConnectionState.Connected
-                ? partnerJoined
-                  ? isVideo
-                    ? 'HD video · partner camera off'
-                    : 'HD voice connected'
-                  : 'HD room ready'
-                : connectionState === ConnectionState.Reconnecting
-                  ? 'Reconnecting…'
-                  : 'Connecting HD…'}
+              {roomError
+                ? 'HD connection issue · tap for info'
+                : connectionState === ConnectionState.Connected
+                  ? partnerJoined
+                    ? isVideo
+                      ? 'HD video · partner camera off'
+                      : 'HD voice connected'
+                    : 'HD room ready'
+                  : connectionState === ConnectionState.Reconnecting
+                    ? 'Reconnecting…'
+                    : 'Connecting HD…'}
             </Text>
-          </View>
+          </Pressable>
         </View>
       )}
 
@@ -358,6 +381,9 @@ const styles = StyleSheet.create({
   },
   hdDotWarn: {
     backgroundColor: '#F59E0B',
+  },
+  hdDotError: {
+    backgroundColor: '#EF4444',
   },
   hdPillText: {
     fontFamily: fontFamily.regular,
