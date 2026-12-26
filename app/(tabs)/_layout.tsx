@@ -4,7 +4,7 @@ import { Tabs, router, usePathname, type Href } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
 import { NavIcon, type NavIconName } from '@/components/ui/NavIcon';
-import { NavbarSnowCap, HomeSnowfallOverlay } from '@/components/ui/MomentSnowfall';
+import { NavbarSnowCap, HomeSnowfallOverlay, type SnowTouchEvent } from '@/components/ui/MomentSnowfall';
 import { sendHeartbeat } from '@/services/pairing';
 import { readCachedAccount } from '@/services/sessionCache';
 import { successHaptic, tapHaptic } from '@/services/haptics';
@@ -220,11 +220,32 @@ function FloatingTabBar({
 
 export default function TabsLayout() {
   const pathname = usePathname();
-  const { height } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
   const currentIdxRef = useRef(swipeIndexForPath(pathname));
   const keyboardOpenRef = useRef(false);
   const swipedRef = useRef(false);
   const navigateRef = useRef<((name: string) => void) | null>(null);
+  const [windEvent, setWindEvent] = useState<SnowTouchEvent | null>(null);
+  const windSeqRef = useRef(0);
+  const lastTouchRef = useRef<{ x: number; y: number; t: number } | null>(null);
+
+  const handleSnowTouchMove = (evt: { nativeEvent: { pageX: number; pageY: number } }) => {
+    const { pageX: x, pageY: y } = evt.nativeEvent;
+    const now = Date.now();
+    const prev = lastTouchRef.current;
+    // Throttle wind impulses (~55ms) so scrolling & gestures stay silky 60fps
+    if (prev && now - prev.t < 55) return;
+    const vx = prev ? x - prev.x : 0;
+    const vy = prev ? y - prev.y : 0;
+    lastTouchRef.current = { x, y, t: now };
+    if (Math.hypot(vx, vy) < 3) return;
+    windSeqRef.current += 1;
+    setWindEvent({ x, y, vx, vy, seq: windSeqRef.current });
+  };
+
+  const handleSnowTouchEnd = () => {
+    lastTouchRef.current = null;
+  };
 
   useEffect(() => {
     currentIdxRef.current = swipeIndexForPath(pathname);
@@ -285,7 +306,13 @@ export default function TabsLayout() {
   );
 
   return (
-    <View style={styles.tabsRoot} {...panResponder.panHandlers}>
+    <View
+      style={styles.tabsRoot}
+      {...panResponder.panHandlers}
+      onTouchMove={handleSnowTouchMove}
+      onTouchEnd={handleSnowTouchEnd}
+      onTouchCancel={handleSnowTouchEnd}
+    >
       <Tabs
         detachInactiveScreens={false}
         tabBar={(props) => <FloatingTabBar {...props} onNavigateRef={navigateRef} />}
@@ -310,7 +337,7 @@ export default function TabsLayout() {
         <Tabs.Screen name="memories" options={{ href: null, lazy: true }} />
       </Tabs>
       {/* Slow, calm winter snowfall drifting across every tab section */}
-      <HomeSnowfallOverlay height={Math.max(height, 780)} />
+      <HomeSnowfallOverlay height={Math.max(height, 780)} width={width} windEvent={windEvent} />
     </View>
   );
 }

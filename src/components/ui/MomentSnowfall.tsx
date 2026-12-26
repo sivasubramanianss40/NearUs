@@ -4,6 +4,14 @@ import Svg, { Defs, LinearGradient, Path, Stop } from 'react-native-svg';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { tapHaptic } from '@/services/haptics';
 
+export type SnowTouchEvent = {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  seq: number;
+};
+
 type FlakeSpec = {
   id: number;
   leftPct: number;
@@ -34,8 +42,29 @@ const FALLING_FLAKES: FlakeSpec[] = [
   { id: 14, leftPct: 79, size: 2.7, opacity: 0.54, duration: 14200, delay: 7200, driftX: 12, tint: '#F4FBFA' },
 ];
 
-function SingleFlake({ spec, fallHeight }: { spec: FlakeSpec; fallHeight: number }) {
+function SingleFlake({
+  spec,
+  fallHeight,
+  screenWidth,
+  windEvent,
+}: {
+  spec: FlakeSpec;
+  fallHeight: number;
+  screenWidth: number;
+  windEvent: SnowTouchEvent | null;
+}) {
   const prog = useRef(new Animated.Value(0)).current;
+  const pushX = useRef(new Animated.Value(0)).current;
+  const pushY = useRef(new Animated.Value(0)).current;
+  const progValRef = useRef(0);
+  const lastSeqRef = useRef(0);
+
+  useEffect(() => {
+    const id = prog.addListener(({ value }) => {
+      progValRef.current = value;
+    });
+    return () => prog.removeListener(id);
+  }, [prog]);
 
   useEffect(() => {
     let active = true;
@@ -69,6 +98,57 @@ function SingleFlake({ spec, fallHeight }: { spec: FlakeSpec; fallHeight: number
     };
   }, [prog, spec.duration, spec.delay]);
 
+  // React to nearby finger swipes like a real gentle breeze parting the snowflakes
+  useEffect(() => {
+    if (!windEvent || windEvent.seq === lastSeqRef.current) return;
+    lastSeqRef.current = windEvent.seq;
+
+    const flakeX = (spec.leftPct / 100) * screenWidth;
+    const flakeY = -18 + progValRef.current * (fallHeight + 18);
+    const dx = flakeX - windEvent.x;
+    const dy = flakeY - windEvent.y;
+    const dist = Math.hypot(dx, dy);
+    const radius = 128;
+    if (dist > radius) return;
+
+    const falloff = Math.pow(1 - dist / radius, 1.35);
+    const radialPushX = dist > 1 ? (dx / dist) * 20 * falloff : 0;
+    const radialPushY = dist > 1 ? (dy / dist) * 14 * falloff : 0;
+    const impX = Math.max(-72, Math.min(72, windEvent.vx * 3.8 * falloff + radialPushX));
+    const impY = Math.max(-44, Math.min(44, windEvent.vy * 2.2 * falloff + radialPushY));
+
+    Animated.sequence([
+      Animated.parallel([
+        Animated.timing(pushX, {
+          toValue: impX,
+          duration: 240,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+        Animated.timing(pushY, {
+          toValue: impY,
+          duration: 240,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: true,
+        }),
+      ]),
+      Animated.parallel([
+        Animated.timing(pushX, {
+          toValue: 0,
+          duration: 1650,
+          easing: Easing.out(Easing.quad),
+          useNativeDriver: true,
+        }),
+        Animated.timing(pushY, {
+          toValue: 0,
+          duration: 1650,
+          easing: Easing.out(Easing.quad),
+          useNativeDriver: true,
+        }),
+      ]),
+    ]).start();
+  }, [windEvent, spec.leftPct, screenWidth, fallHeight, pushX, pushY]);
+
   const translateY = prog.interpolate({
     inputRange: [0, 1],
     outputRange: [-18, fallHeight],
@@ -94,7 +174,12 @@ function SingleFlake({ spec, fallHeight }: { spec: FlakeSpec; fallHeight: number
         borderRadius: spec.size / 2,
         backgroundColor: spec.tint,
         opacity,
-        transform: [{ translateX }, { translateY }],
+        transform: [
+          { translateX },
+          { translateX: pushX },
+          { translateY },
+          { translateY: pushY },
+        ],
       }}
     />
   );
@@ -102,15 +187,30 @@ function SingleFlake({ spec, fallHeight }: { spec: FlakeSpec; fallHeight: number
 
 /**
  * Calm, realistic slow snowfall drifting down the screen toward the navbar.
+ * Reacts passively to finger swipes so you can push & swirl falling flakes like wind.
  */
-export function HomeSnowfallOverlay({ height = 780 }: { height?: number }) {
+export function HomeSnowfallOverlay({
+  height = 780,
+  width = 390,
+  windEvent = null,
+}: {
+  height?: number;
+  width?: number;
+  windEvent?: SnowTouchEvent | null;
+}) {
   const reduced = useReducedMotion();
   if (reduced) return null;
 
   return (
     <View style={styles.overlayWrap} pointerEvents="none">
       {FALLING_FLAKES.map((flake) => (
-        <SingleFlake key={flake.id} spec={flake} fallHeight={height} />
+        <SingleFlake
+          key={flake.id}
+          spec={flake}
+          fallHeight={height}
+          screenWidth={width}
+          windEvent={windEvent}
+        />
       ))}
     </View>
   );
