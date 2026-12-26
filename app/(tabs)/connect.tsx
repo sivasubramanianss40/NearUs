@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Image, Linking, Platform, Pressable, Share, StyleSheet, Text, View } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { router, useFocusEffect, type Href } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
@@ -76,6 +77,8 @@ function callStatusLabel(call: CallSession, userId: string | null): { text: stri
   return { text: incoming ? 'Incoming' : 'Outgoing', missed: false };
 }
 
+const CALLS_CACHE_KEY = (uid: string) => `nearus.cache.recent-calls.${uid}`;
+
 export default function ConnectScreen() {
   const insets = useSafeAreaInsets();
   const [userId, setUserId] = useState<string | null>(null);
@@ -121,6 +124,15 @@ export default function ConnectScreen() {
     setPartnerAvatarUrl(cached.partnerAvatarUrl);
     setPartnerDistKm(cached.distanceKm);
     setHeartbeats(cached.heartbeats);
+    try {
+      const rawCalls = await AsyncStorage.getItem(CALLS_CACHE_KEY(cached.userId));
+      if (rawCalls) {
+        const parsed = JSON.parse(rawCalls) as CallSession[];
+        if (Array.isArray(parsed)) setRecentCalls(parsed);
+      }
+    } catch {
+      // Ignore cache read error.
+    }
   }, []);
 
   const refresh = useCallback(async () => {
@@ -133,13 +145,23 @@ export default function ConnectScreen() {
       const pId = currentPairing
         ? (currentPairing.pairing.user_one === user.id ? currentPairing.pairing.user_two : currentPairing.pairing.user_one)
         : null;
-      const [myAv, pAv, recent, calls, locs] = await Promise.all([
+      const [myAv, pAv, recent, callsRes, locs] = await Promise.all([
         getAvatarUrl(profile.avatar_url),
         getAvatarUrl(currentPairing?.partner.avatar_url),
-        currentPairing ? loadRecentHeartbeats(currentPairing.pairing.id).catch(() => []) : Promise.resolve([]),
-        currentPairing ? loadRecentCalls(currentPairing.pairing.id, 5).catch(() => []) : Promise.resolve([]),
+        currentPairing ? loadRecentHeartbeats(currentPairing.pairing.id).catch(() => null) : Promise.resolve([]),
+        currentPairing && supabase
+          ? supabase
+              .from('call_sessions')
+              .select('id,couple_id,caller_id,callee_id,call_type,room_name,status,started_at,answered_at,ended_at')
+              .eq('couple_id', currentPairing.pairing.id)
+              .order('started_at', { ascending: false })
+              .limit(5)
+          : Promise.resolve({ data: [] as CallSession[], error: null }),
         currentPairing && pId ? loadSharedLocations(user.id, pId).catch(() => []) : Promise.resolve([]),
       ]);
+      const calls = callsRes && !callsRes.error && Array.isArray(callsRes.data)
+        ? (callsRes.data as CallSession[])
+        : null;
 
       const mineLoc = locs.find((p) => p.user_id === user.id);
       const partnerLoc = locs.find((p) => p.user_id === pId);
@@ -161,8 +183,11 @@ export default function ConnectScreen() {
       setPartnerAvatarUrl(pAv);
       setPartnerDistKm(dKm);
       setPartnerTelemetry(partnerLoc ? formatTelemetry(partnerLoc) : '');
-      setHeartbeats(recent);
-      setRecentCalls(calls);
+      if (recent !== null) setHeartbeats(recent);
+      if (calls !== null) {
+        setRecentCalls(calls);
+        void AsyncStorage.setItem(CALLS_CACHE_KEY(user.id), JSON.stringify(calls)).catch(() => undefined);
+      }
 
       const prev = await readCachedAccount(user.id);
       await writeCachedAccount({
@@ -175,7 +200,7 @@ export default function ConnectScreen() {
         partnerId: pId,
         partnerName: currentPairing?.partner.display_name ?? null,
         partnerAvatarUrl: pAv,
-        heartbeats: recent,
+        heartbeats: recent ?? prev?.heartbeats ?? [],
         memoryCount: prev?.memoryCount ?? 0,
         memoryThumbs: prev?.memoryThumbs ?? [],
         distanceKm: dKm ?? prev?.distanceKm ?? null,
