@@ -55,10 +55,10 @@ export async function startBackgroundLocationUpdates(): Promise<{ started: boole
 
   try {
     await Location.startLocationUpdatesAsync(BACKGROUND_LOCATION_TASK, {
-      accuracy: Location.Accuracy.Balanced,
-      timeInterval: 60_000,
-      distanceInterval: 50,
-      deferredUpdatesInterval: 60_000,
+      accuracy: Location.Accuracy.High,
+      timeInterval: 10_000,
+      distanceInterval: 5,
+      deferredUpdatesInterval: 10_000,
       showsBackgroundLocationIndicator: true,
       pausesUpdatesAutomatically: false,
       foregroundService: {

@@ -79,16 +79,9 @@ export async function setSharingPreferences(values: SharingPreferences) {
   if (base.error) throw base.error;
 }
 
-export async function publishCurrentLocation() {
+export async function publishCoordinates(position: Location.LocationObject) {
   if (!supabase) throw new Error('Supabase is not configured.');
-  const permission = await Location.requestForegroundPermissionsAsync();
-  if (permission.status !== 'granted') {
-    throw new Error('Location permission was not granted. You can enable it later in device settings.');
-  }
-  const [position, telemetry] = await Promise.all([
-    Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
-    collectDeviceTelemetry(),
-  ]);
+  const telemetry = await collectDeviceTelemetry();
   const full = await supabase.rpc('upsert_my_location', {
     lat: position.coords.latitude,
     lon: position.coords.longitude,
@@ -98,7 +91,7 @@ export async function publishCurrentLocation() {
     net_type: telemetry.network_type,
     net_connected: telemetry.network_connected,
   });
-  if (!full.error) return;
+  if (!full.error) return telemetry;
   if (!isMissingColumnOrSignature(full.error)) throw full.error;
 
   const base = await supabase.rpc('upsert_my_location', {
@@ -107,6 +100,20 @@ export async function publishCurrentLocation() {
     accuracy: position.coords.accuracy,
   });
   if (base.error) throw base.error;
+  return telemetry;
+}
+
+export async function publishCurrentLocation() {
+  if (!supabase) throw new Error('Supabase is not configured.');
+  const permission = await Location.requestForegroundPermissionsAsync();
+  if (permission.status !== 'granted') {
+    throw new Error('Location permission was not granted. You can enable it later in device settings.');
+  }
+  const position = await Location.getCurrentPositionAsync({
+    accuracy: Location.Accuracy.Highest,
+  });
+  await publishCoordinates(position);
+  return position;
 }
 
 export async function loadSharedLocations(userId: string, partnerId: string): Promise<LocationUpdate[]> {

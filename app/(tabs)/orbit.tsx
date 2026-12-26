@@ -12,6 +12,7 @@ import {
   defaultSharingPreferences,
   loadSharedLocations,
   loadSharingPreferences,
+  publishCoordinates,
   publishCurrentLocation,
   setSharingPreferences,
   type LocationUpdate,
@@ -109,41 +110,111 @@ export default function OrbitScreen() {
     return () => { focusedRef.current = false; };
   }, [refresh]));
 
+  // Live high-accuracy GPS watcher: updates your pin on every 2 m move & streams to partner
   useEffect(() => {
     if (!preferences.location_enabled || !userId || !partnerId) return;
-    let active = AppState.currentState === 'active';
-    const publishSafe = async () => {
-      if (!active || !focusedRef.current || updatingRef.current) return;
+    let cancelled = false;
+    let subscription: Location.LocationSubscription | null = null;
+    let lastUploadAt = 0;
+
+    const handleFix = (position: Location.LocationObject) => {
+      if (cancelled) return;
+      const optimistic: LocationUpdate = {
+        user_id: userId,
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude,
+        accuracy_meters: position.coords.accuracy ?? null,
+        battery_level: null,
+        battery_charging: null,
+        network_type: null,
+        network_connected: null,
+        updated_at: new Date(position.timestamp || Date.now()).toISOString(),
+      };
+      // Instant local pin update for even tiny ~2m GPS shifts
+      setLocations((prev) => {
+        const existing = prev.find((p) => p.user_id === userId);
+        const merged: LocationUpdate = existing
+          ? {
+              ...existing,
+              latitude: optimistic.latitude,
+              longitude: optimistic.longitude,
+              accuracy_meters: optimistic.accuracy_meters,
+              updated_at: optimistic.updated_at,
+            }
+          : optimistic;
+        return [...prev.filter((p) => p.user_id !== userId), merged];
+      });
+
+      const now = Date.now();
+      if (now - lastUploadAt < 2000 || updatingRef.current) return;
+      lastUploadAt = now;
       updatingRef.current = true;
+      void publishCoordinates(position)
+        .catch(() => undefined)
+        .finally(() => { updatingRef.current = false; });
+    };
+
+    const startWatch = async () => {
       try {
-        await publishCurrentLocation();
-        await refresh();
+        const perm = await Location.getForegroundPermissionsAsync();
+        if (perm.status !== 'granted' || cancelled) return;
+        subscription = await Location.watchPositionAsync(
+          {
+            accuracy: Location.Accuracy.BestForNavigation,
+            timeInterval: 2000,
+            distanceInterval: 2,
+          },
+          handleFix,
+        );
       } catch {
-        // Silent for interval ticks.
-      } finally {
-        updatingRef.current = false;
+        // Fallback poll below covers devices where watchPosition fails
       }
     };
-    const timer = setInterval(() => { void publishSafe(); }, 20_000);
+
+    void startWatch();
+
+    // Light safety poll every 10s in case a Realtime update packet is dropped
+    const timer = setInterval(() => {
+      if (AppState.currentState === 'active' && focusedRef.current) {
+        void loadSharedLocations(userId, partnerId).then(setLocations).catch(() => undefined);
+      }
+    }, 10_000);
+
     const appSub = AppState.addEventListener('change', (state) => {
-      active = state === 'active';
-      if (active) void publishSafe();
+      if (state === 'active' && focusedRef.current) {
+        void loadSharedLocations(userId, partnerId).then(setLocations).catch(() => undefined);
+      }
     });
+
     return () => {
+      cancelled = true;
+      subscription?.remove();
       clearInterval(timer);
       appSub.remove();
     };
-  }, [preferences.location_enabled, userId, partnerId, refresh]);
+  }, [preferences.location_enabled, userId, partnerId]);
 
   useEffect(() => {
     if (!supabase || !userId || !partnerId) return;
-    const reload = () => {
-      void loadSharedLocations(userId, partnerId).then(setLocations).catch(() => undefined);
+    const applyRealtimeRow = (payload: { eventType: string; new: Record<string, unknown>; old: Record<string, unknown> }) => {
+      if (payload.eventType === 'DELETE') {
+        const deletedId = payload.old?.user_id;
+        if (typeof deletedId === 'string') {
+          setLocations((prev) => prev.filter((p) => p.user_id !== deletedId));
+        }
+        return;
+      }
+      const next = payload.new as unknown as LocationUpdate | undefined;
+      if (next && typeof next.user_id === 'string' && typeof next.latitude === 'number' && typeof next.longitude === 'number') {
+        setLocations((prev) => [...prev.filter((p) => p.user_id !== next.user_id), next]);
+      } else {
+        void loadSharedLocations(userId, partnerId).then(setLocations).catch(() => undefined);
+      }
     };
     const channel = supabase
       .channel(uniqueChannelName(`orbit-loc:${userId}:${partnerId}`))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'location_updates', filter: `user_id=eq.${partnerId}` }, reload)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'location_updates', filter: `user_id=eq.${userId}` }, reload)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'location_updates', filter: `user_id=eq.${partnerId}` }, applyRealtimeRow)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'location_updates', filter: `user_id=eq.${userId}` }, applyRealtimeRow)
       .subscribe();
     return () => { void supabase?.removeChannel(channel); };
   }, [userId, partnerId]);
