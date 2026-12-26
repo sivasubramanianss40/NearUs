@@ -162,57 +162,57 @@ function FloatingTabBar({
       <View style={styles.pillOuter}>
         <NavbarSnowCap barWidth={Math.min(420, Math.max(220, width - 32))} />
         <View style={styles.pillBar}>
-        {/* Whisper-thin glass highlight across top center of pill */}
-        <View pointerEvents="none" style={styles.topSheen} />
+          {/* Whisper-thin glass highlight across top center of pill */}
+          <View pointerEvents="none" style={styles.topSheen} />
 
-        {VISIBLE_ORDER.map((name) => {
-          if (name === 'heart-action') {
-            return <CenterHeartButton key={name} onNotify={showToast} />;
-          }
-
-          const routeIndex = state.routes.findIndex((r) => r.name === name);
-          const route = routeIndex >= 0 ? state.routes[routeIndex] : null;
-          if (!route) return null;
-
-          const focused = state.index === routeIndex;
-          const meta = TAB_META[name];
-
-          const onPress = () => {
-            tapHaptic();
-            const event = navigation.emit({
-              type: 'tabPress',
-              target: route.key,
-              canPreventDefault: true,
-            });
-            if (!focused && !event.defaultPrevented) {
-              navigation.navigate(route.name);
+          {VISIBLE_ORDER.map((name) => {
+            if (name === 'heart-action') {
+              return <CenterHeartButton key={name} onNotify={showToast} />;
             }
-          };
 
-          return (
-            <Pressable
-              key={route.key}
-              accessibilityRole="tab"
-              accessibilityState={{ selected: focused }}
-              accessibilityLabel={meta.label}
-              onPress={onPress}
-              style={styles.tabSlot}
-            >
-              <View style={[styles.tabPill, focused && styles.tabPillActive]}>
-                <NavIcon
-                  name={meta.icon}
-                  size={19}
-                  color={focused ? colors.accent : '#7A908A'}
-                  active={focused}
-                />
-                <Text style={[styles.tabLabel, focused && styles.tabLabelActive]} numberOfLines={1}>
-                  {meta.label}
-                </Text>
-              </View>
-            </Pressable>
-          );
-        })}
-      </View>
+            const routeIndex = state.routes.findIndex((r) => r.name === name);
+            const route = routeIndex >= 0 ? state.routes[routeIndex] : null;
+            if (!route) return null;
+
+            const focused = state.index === routeIndex;
+            const meta = TAB_META[name];
+
+            const onPress = () => {
+              tapHaptic();
+              const event = navigation.emit({
+                type: 'tabPress',
+                target: route.key,
+                canPreventDefault: true,
+              });
+              if (!focused && !event.defaultPrevented) {
+                navigation.navigate(route.name);
+              }
+            };
+
+            return (
+              <Pressable
+                key={route.key}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: focused }}
+                accessibilityLabel={meta.label}
+                onPress={onPress}
+                style={styles.tabSlot}
+              >
+                <View style={[styles.tabPill, focused && styles.tabPillActive]}>
+                  <NavIcon
+                    name={meta.icon}
+                    size={19}
+                    color={focused ? colors.accent : '#7A908A'}
+                    active={focused}
+                  />
+                  <Text style={[styles.tabLabel, focused && styles.tabLabelActive]} numberOfLines={1}>
+                    {meta.label}
+                  </Text>
+                </View>
+              </Pressable>
+            );
+          })}
+        </View>
       </View>
     </View>
   );
@@ -220,7 +220,9 @@ function FloatingTabBar({
 
 export default function TabsLayout() {
   const pathname = usePathname();
+  const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
+  const navbarTopInset = Math.max(insets.bottom + 8, 14) + 62;
   const currentIdxRef = useRef(swipeIndexForPath(pathname));
   const keyboardOpenRef = useRef(false);
   const swipedRef = useRef(false);
@@ -336,8 +338,13 @@ export default function TabsLayout() {
         <Tabs.Screen name="settings" options={{ href: null, lazy: true }} />
         <Tabs.Screen name="memories" options={{ href: null, lazy: true }} />
       </Tabs>
-      {/* Slow, calm winter snowfall drifting across every tab section and behind the translucent navbar */}
-      <HomeSnowfallOverlay height={Math.max(height + 40, 860)} width={width} windEvent={windEvent} />
+      {/* Slow, calm winter snowfall drifting across every tab section, clipped cleanly above navbar */}
+      <HomeSnowfallOverlay
+        height={Math.max(height, 780)}
+        width={width}
+        bottomInset={navbarTopInset}
+        windEvent={windEvent}
+      />
     </View>
   );
 }
@@ -390,7 +397,7 @@ const styles = StyleSheet.create({
     maxWidth: 420,
     height: 62,
     borderRadius: 31,
-    backgroundColor: 'rgba(10, 18, 17, 0.78)',
+    backgroundColor: '#0A1211',
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.09)',
     flexDirection: 'row',

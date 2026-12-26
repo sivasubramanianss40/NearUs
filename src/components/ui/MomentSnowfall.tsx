@@ -158,8 +158,8 @@ function SingleFlake({
     outputRange: [0, spec.driftX, -spec.driftX * 0.3, -spec.driftX, spec.driftX * 0.4],
   });
   const opacity = prog.interpolate({
-    inputRange: [0, 0.08, 0.94, 1],
-    outputRange: [0, spec.opacity, spec.opacity * 0.85, 0],
+    inputRange: [0, 0.1, 0.85, 1],
+    outputRange: [0, spec.opacity, spec.opacity * 0.8, 0],
   });
 
   return (
@@ -192,22 +192,25 @@ function SingleFlake({
 export function HomeSnowfallOverlay({
   height = 780,
   width = 390,
+  bottomInset = 0,
   windEvent = null,
 }: {
   height?: number;
   width?: number;
+  bottomInset?: number;
   windEvent?: SnowTouchEvent | null;
 }) {
   const reduced = useReducedMotion();
   if (reduced) return null;
+  const effectiveFall = Math.max(240, height - bottomInset);
 
   return (
-    <View style={styles.overlayWrap} pointerEvents="none">
+    <View style={[styles.overlayWrap, { bottom: bottomInset }]} pointerEvents="none">
       {FALLING_FLAKES.map((flake) => (
         <SingleFlake
           key={flake.id}
           spec={flake}
-          fallHeight={height}
+          fallHeight={effectiveFall}
           screenWidth={width}
           windEvent={windEvent}
         />
@@ -566,10 +569,13 @@ export function NavbarSnowCap({ barWidth }: { barWidth: number }) {
 
 const styles = StyleSheet.create({
   overlayWrap: {
-    ...StyleSheet.absoluteFillObject,
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
     overflow: 'hidden',
     zIndex: 4,
-    elevation: 4,
   },
   navCapAnchor: {
     // baseLine is at SVG_HEIGHT - 6 (y = 18), so top = -18 places the snow bottom
@@ -579,7 +585,6 @@ const styles = StyleSheet.create({
     height: SVG_HEIGHT,
     alignSelf: 'center',
     zIndex: 20,
-    elevation: 16,
   },
   svgWrap: {
     width: '100%',
