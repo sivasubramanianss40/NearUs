@@ -76,10 +76,20 @@ const FeedRow = memo(function FeedRow({
     const bodyText = ev.event_type === 'custom'
       ? (ev.message ? `“${ev.message}”` : 'Sent a private note.')
       : copy.body;
+    const isMemoryNote = ev.event_type === 'custom' && typeof ev.message === 'string'
+      && /Special date added|New memory added|New photo memory added/i.test(ev.message);
     const titleText = item.fromPartner
-      ? copy.title
+      ? (isMemoryNote
+          ? ev.message?.startsWith('Special date')
+            ? `${firstName} added a special date`
+            : `${firstName} added a memory`
+          : copy.title)
       : ev.event_type === 'custom'
-        ? 'You sent a note'
+        ? (isMemoryNote
+            ? ev.message?.startsWith('Special date')
+              ? 'You added a special date'
+              : 'You added a memory'
+            : 'You sent a note')
         : `You sent ${ev.event_type.replaceAll('_', ' ')}`;
 
     return (
@@ -97,16 +107,27 @@ const FeedRow = memo(function FeedRow({
             <Text style={styles.rowTime}>{formatRelativeTime(ev.created_at)}</Text>
           </View>
           <Text style={styles.rowSub} numberOfLines={2}>{bodyText}</Text>
-          {item.fromPartner ? (
+          {isMemoryNote || item.fromPartner ? (
             <View style={styles.actionRow}>
-              <ScalePressable
-                accessibilityRole="button"
-                disabled={replying}
-                onPress={() => onHugBack(item.id)}
-                style={styles.quickPill}
-              >
-                <Text style={styles.quickPillText}>{replying ? 'Sending…' : 'Hug back'}</Text>
-              </ScalePressable>
+              {isMemoryNote ? (
+                <ScalePressable
+                  accessibilityRole="button"
+                  onPress={() => router.push('/(tabs)/memories')}
+                  style={styles.quickPill}
+                >
+                  <Text style={styles.quickPillText}>View in Memories</Text>
+                </ScalePressable>
+              ) : null}
+              {item.fromPartner && !isMemoryNote ? (
+                <ScalePressable
+                  accessibilityRole="button"
+                  disabled={replying}
+                  onPress={() => onHugBack(item.id)}
+                  style={styles.quickPill}
+                >
+                  <Text style={styles.quickPillText}>{replying ? 'Sending…' : 'Hug back'}</Text>
+                </ScalePressable>
+              ) : null}
             </View>
           ) : null}
         </View>

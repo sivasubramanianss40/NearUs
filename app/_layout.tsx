@@ -144,7 +144,15 @@ async function handleNotificationResponse(response: Notifications.NotificationRe
   }
   if (kind === 'emergency') router.push('/emergency');
   else if (kind === 'call' && callId) router.push(callHref(callId));
-  else if (kind === 'heartbeat') router.push('/(tabs)');
+  else if (kind === 'memory') router.push('/(tabs)/memories');
+  else if (kind === 'heartbeat') {
+    const bodyText = response.notification.request.content.body ?? '';
+    if (/Special date added|New memory added|New photo memory added/i.test(bodyText)) {
+      router.push('/(tabs)/memories');
+    } else {
+      router.push('/(tabs)');
+    }
+  }
 }
 
 export default function RootLayout() {

@@ -1,5 +1,6 @@
 import * as Crypto from 'expo-crypto';
 import { supabase } from '@/services/supabase';
+import { sendHeartbeat } from '@/services/pairing';
 import { resolveImageMeta, uploadImageToBucket, type UploadImageAsset } from '@/utils/imageUpload';
 import { getCachedSignedUrl, invalidateSignedUrl, setCachedSignedUrl } from '@/utils/signedUrlCache';
 
@@ -44,6 +45,34 @@ export async function saveMemory(
     if (path) await supabase.storage.from('memories').remove([path]).catch(() => undefined);
     throw error;
   }
+
+  // Notify partner immediately so they get a push and can tap straight into Memories.
+  const cleanCaption = caption.trim();
+  const shortCaption = cleanCaption.length > 90 ? `${cleanCaption.slice(0, 87)}…` : cleanCaption;
+  const friendlyDate = date
+    ? (() => {
+        const d = new Date(date);
+        if (Number.isNaN(d.getTime())) return date;
+        return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+      })()
+    : null;
+
+  let notifyText: string;
+  if (!asset && friendlyDate) {
+    notifyText = shortCaption
+      ? `Special date added: “${shortCaption}” (${friendlyDate}) — tap to view in Memories.`
+      : `Special date added (${friendlyDate}) — tap to view in Memories.`;
+  } else if (asset) {
+    notifyText = shortCaption
+      ? `New memory added: “${shortCaption}” — tap to view in Memories.`
+      : 'New photo memory added — tap to view in Memories.';
+  } else {
+    notifyText = shortCaption
+      ? `New memory added: “${shortCaption}” — tap to view in Memories.`
+      : 'New memory added — tap to view in Memories.';
+  }
+
+  await sendHeartbeat('custom', notifyText.slice(0, 235)).catch(() => undefined);
 }
 
 export async function updateMemory(memory: Memory, caption: string, date: string | null) {
