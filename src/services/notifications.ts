@@ -174,6 +174,27 @@ export async function setupNotificationPresentation(): Promise<void> {
   ]).catch(() => undefined);
 }
 
+function describePushError(err: unknown): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (err && typeof err === 'object') {
+    const rec = err as { message?: unknown; code?: unknown; details?: unknown; hint?: unknown; error?: unknown };
+    const parts: string[] = [];
+    if (typeof rec.message === 'string' && rec.message.trim()) parts.push(rec.message.trim());
+    else if (typeof rec.error === 'string' && rec.error.trim()) parts.push(rec.error.trim());
+    if (typeof rec.code === 'string' && rec.code.trim()) parts.push(`code: ${rec.code.trim()}`);
+    if (typeof rec.details === 'string' && rec.details.trim()) parts.push(rec.details.trim());
+    if (typeof rec.hint === 'string' && rec.hint.trim()) parts.push(rec.hint.trim());
+    if (parts.length > 0) return parts.join(' — ');
+    try {
+      const json = JSON.stringify(err);
+      if (json && json !== '{}') return json;
+    } catch {
+      // ignore circular error object
+    }
+  }
+  return String(err || 'Unknown push registration error');
+}
+
 export async function registerPushDevice() {
   if (!supabase || !Device.isDevice) return false;
   const projectId = Constants.easConfig?.projectId ?? Constants.expoConfig?.extra?.eas?.projectId;
@@ -188,18 +209,27 @@ export async function registerPushDevice() {
     return false;
   }
 
-  const { data: token } = await Notifications.getExpoPushTokenAsync({ projectId });
+  let token: string;
+  try {
+    const tokenRes = await Notifications.getExpoPushTokenAsync({ projectId });
+    token = tokenRes.data;
+  } catch (err) {
+    throw new Error(`Push token failed: ${describePushError(err)}`);
+  }
+
   const existingDeviceKey = await SecureStore.getItemAsync(DEVICE_KEY);
   const deviceKey = existingDeviceKey ?? Crypto.randomUUID();
   if (!existingDeviceKey) await SecureStore.setItemAsync(DEVICE_KEY, deviceKey);
 
-  const label = (Device.modelName || `${Device.osName ?? Platform.OS} device`).slice(0, 80);
+  const label = ((Device.modelName || `${Device.osName ?? Platform.OS} device`).trim() || 'NearUs device').slice(0, 80);
   const { data: sessionId, error } = await supabase.rpc('register_device', {
     device_key: deviceKey,
     label,
     expo_token: token,
   });
-  if (error) throw error;
+  if (error) {
+    throw new Error(`Device registration failed: ${describePushError(error)}`);
+  }
   if (typeof sessionId === 'string') await SecureStore.setItemAsync(DEVICE_SESSION_ID, sessionId);
   return true;
 }

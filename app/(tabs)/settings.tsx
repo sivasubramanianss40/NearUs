@@ -219,13 +219,25 @@ export default function SettingsScreen() {
         Alert.alert('Push not enabled', status.reason ?? 'Allow notifications in Android Settings and try again.');
       }
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
+      let msg = 'Unknown push setup error.';
+      if (error instanceof Error && error.message) {
+        msg = error.message;
+      } else if (error && typeof error === 'object') {
+        const rec = error as { message?: unknown; code?: unknown; details?: unknown };
+        msg = [rec.message, rec.code ? `(${rec.code})` : null, rec.details]
+          .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+          .join(' ') || JSON.stringify(error);
+      } else if (error != null) {
+        msg = String(error);
+      }
       setPushStatus({ ready: false, permissionGranted: false, registered: false, reason: msg });
       Alert.alert(
         'Push setup issue',
         /firebase|fcm|credentials|initialized/i.test(msg)
-          ? `Firebase FCM V1 credentials are not linked in EAS yet.\n\nDetail: ${msg}`
-          : msg,
+          ? `Firebase FCM V1 credentials are not linked or this build predates google-services.json.\n\nDetail: ${msg}`
+          : /invalid device or push token/i.test(msg)
+            ? `Supabase rejected the Expo push token format. Run migration 202612260003_reliability_fixes.sql in Supabase SQL Editor.\n\nDetail: ${msg}`
+            : msg,
       );
     } finally {
       setPushBusy(false);
