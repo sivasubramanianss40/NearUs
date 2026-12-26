@@ -576,6 +576,7 @@ const styles = StyleSheet.create({
     bottom: 0,
     overflow: 'hidden',
     zIndex: 4,
+    elevation: 0,
   },
   navCapAnchor: {
     // baseLine is at SVG_HEIGHT - 6 (y = 18), so top = -18 places the snow bottom

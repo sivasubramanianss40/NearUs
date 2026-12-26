@@ -99,7 +99,11 @@ function FloatingTabBar({
   state,
   navigation,
   onNavigateRef,
-}: BottomTabBarProps & { onNavigateRef: React.MutableRefObject<((name: string) => void) | null> }) {
+  windEvent,
+}: BottomTabBarProps & {
+  onNavigateRef: React.MutableRefObject<((name: string) => void) | null>;
+  windEvent: SnowTouchEvent | null;
+}) {
   useEffect(() => {
     onNavigateRef.current = (name: string) => {
       navigation.navigate(name);
@@ -109,7 +113,7 @@ function FloatingTabBar({
     };
   }, [navigation, onNavigateRef]);
   const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const toastOpacity = useRef(new Animated.Value(0)).current;
@@ -146,12 +150,21 @@ function FloatingTabBar({
     }
   };
 
-  if (keyboardOpen) return null;
-
   const bottomOffset = Math.max(insets.bottom + 8, 14);
 
   return (
-    <View style={[styles.floatingWrap, { bottom: bottomOffset }]} pointerEvents="box-none">
+    <View style={styles.tabBarLayer} pointerEvents="box-none">
+      {/* True sibling directly behind the solid opaque navbar pill: snow falls full-screen
+          (above, left, right, and below the pill) while hidden cleanly behind the pill. */}
+      <HomeSnowfallOverlay
+        height={Math.max(height, 780)}
+        width={width}
+        bottomInset={0}
+        windEvent={windEvent}
+      />
+
+      {!keyboardOpen ? (
+      <View style={[styles.floatingWrap, { bottom: bottomOffset }]} pointerEvents="box-none">
       {toast ? (
         <Animated.View pointerEvents="none" style={[styles.toastPill, { opacity: toastOpacity }]}>
           <View style={styles.toastDot} />
@@ -214,15 +227,15 @@ function FloatingTabBar({
           })}
         </View>
       </View>
+      </View>
+      ) : null}
     </View>
   );
 }
 
 export default function TabsLayout() {
   const pathname = usePathname();
-  const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
-  const navbarTopInset = Math.max(insets.bottom + 8, 14) + 62;
   const currentIdxRef = useRef(swipeIndexForPath(pathname));
   const keyboardOpenRef = useRef(false);
   const swipedRef = useRef(false);
@@ -317,7 +330,9 @@ export default function TabsLayout() {
     >
       <Tabs
         detachInactiveScreens={false}
-        tabBar={(props) => <FloatingTabBar {...props} onNavigateRef={navigateRef} />}
+        tabBar={(props) => (
+          <FloatingTabBar {...props} onNavigateRef={navigateRef} windEvent={windEvent} />
+        )}
         screenOptions={{
           headerShown: false,
           lazy: false,
@@ -338,13 +353,6 @@ export default function TabsLayout() {
         <Tabs.Screen name="settings" options={{ href: null, lazy: true }} />
         <Tabs.Screen name="memories" options={{ href: null, lazy: true }} />
       </Tabs>
-      {/* Slow, calm winter snowfall drifting across every tab section, clipped cleanly above navbar */}
-      <HomeSnowfallOverlay
-        height={Math.max(height, 780)}
-        width={width}
-        bottomInset={navbarTopInset}
-        windEvent={windEvent}
-      />
     </View>
   );
 }
@@ -355,12 +363,19 @@ const styles = StyleSheet.create({
     backgroundColor: colors.background,
     overflow: 'hidden',
   },
+  tabBarLayer: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 40,
+    elevation: 4,
+  },
   floatingWrap: {
     position: 'absolute',
     left: 16,
     right: 16,
     alignItems: 'center',
     gap: 10,
+    zIndex: 50,
+    elevation: 24,
   },
   toastPill: {
     flexDirection: 'row',

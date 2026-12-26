@@ -1241,21 +1241,14 @@ export default function HomeScreen() {
                 {sendingNote ? (
                   <ActivityIndicator color="#061412" size="small" />
                 ) : (
-                  <>
-                    <Ionicons
-                      name="paper-plane-outline"
-                      size={16}
-                      color={customNote.trim() ? '#061412' : '#A9CCC5'}
-                    />
-                    <Text
-                      style={[
-                        styles.sendNoteBtnText,
-                        !customNote.trim() && styles.sendNoteBtnTextDisabled,
-                      ]}
-                    >
-                      Send note
-                    </Text>
-                  </>
+                  <Text
+                    style={[
+                      styles.sendNoteBtnText,
+                      !customNote.trim() && styles.sendNoteBtnTextDisabled,
+                    ]}
+                  >
+                    Send note
+                  </Text>
                 )}
               </Pressable>
             </View>
