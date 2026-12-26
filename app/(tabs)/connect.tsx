@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Image, Linking, Platform, Pressable, Share, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Image, InteractionManager, Linking, Platform, Pressable, Share, StyleSheet, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { router, useFocusEffect, type Href } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -216,7 +216,12 @@ export default function ConnectScreen() {
   }, []);
 
   useEffect(() => { void hydrate(); }, [hydrate]);
-  useFocusEffect(useCallback(() => { void refresh(); }, [refresh]));
+  useFocusEffect(useCallback(() => {
+    const task = InteractionManager.runAfterInteractions(() => {
+      void refresh();
+    });
+    return () => task.cancel();
+  }, [refresh]));
 
   // Live updates for recent moments inside Connect.
   useEffect(() => {

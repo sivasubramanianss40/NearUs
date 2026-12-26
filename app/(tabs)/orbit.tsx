@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, Linking, StyleSheet, Switch, Text, View } from 'react-native';
+import { AppState, InteractionManager, Linking, StyleSheet, Switch, Text, View } from 'react-native';
 import { router, useFocusEffect, type Href } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -154,8 +154,13 @@ export default function OrbitScreen() {
 
   useFocusEffect(useCallback(() => {
     focusedRef.current = true;
-    void refresh();
-    return () => { focusedRef.current = false; };
+    const task = InteractionManager.runAfterInteractions(() => {
+      if (focusedRef.current) void refresh();
+    });
+    return () => {
+      focusedRef.current = false;
+      task.cancel();
+    };
   }, [refresh]));
 
   // Live high-accuracy GPS watcher: updates your pin on every 2 m move & streams to partner

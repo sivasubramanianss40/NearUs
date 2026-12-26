@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Keyboard, PanResponder, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, Easing, Keyboard, PanResponder, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Tabs, router, usePathname, type Href } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
@@ -94,7 +94,19 @@ function CenterHeartButton({ onNotify }: { onNotify: (msg: string, sticky?: bool
   );
 }
 
-function FloatingTabBar({ state, navigation }: BottomTabBarProps) {
+function FloatingTabBar({
+  state,
+  navigation,
+  onNavigateRef,
+}: BottomTabBarProps & { onNavigateRef: React.MutableRefObject<((name: string) => void) | null> }) {
+  useEffect(() => {
+    onNavigateRef.current = (name: string) => {
+      navigation.navigate(name);
+    };
+    return () => {
+      onNavigateRef.current = null;
+    };
+  }, [navigation, onNavigateRef]);
   const insets = useSafeAreaInsets();
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -206,6 +218,7 @@ export default function TabsLayout() {
   const currentIdxRef = useRef(swipeIndexForPath(pathname));
   const keyboardOpenRef = useRef(false);
   const swipedRef = useRef(false);
+  const navigateRef = useRef<((name: string) => void) | null>(null);
 
   useEffect(() => {
     currentIdxRef.current = swipeIndexForPath(pathname);
@@ -253,7 +266,9 @@ export default function TabsLayout() {
             swipedRef.current = true;
             tapHaptic();
             currentIdxRef.current = targetIdx;
-            router.navigate(SWIPE_TABS[targetIdx].href as unknown as Href);
+            const target = SWIPE_TABS[targetIdx];
+            if (navigateRef.current) navigateRef.current(target.name);
+            else router.navigate(target.href as unknown as Href);
           }
         },
         onPanResponderTerminate: () => {
@@ -266,22 +281,27 @@ export default function TabsLayout() {
   return (
     <View style={styles.tabsRoot} {...panResponder.panHandlers}>
       <Tabs
-        tabBar={(props) => <FloatingTabBar {...props} />}
+        detachInactiveScreens={false}
+        tabBar={(props) => <FloatingTabBar {...props} onNavigateRef={navigateRef} />}
         screenOptions={{
           headerShown: false,
+          lazy: false,
           freezeOnBlur: false,
           sceneStyle: { backgroundColor: colors.background },
           animation: 'shift',
-          transitionSpec: { animation: 'timing', config: { duration: 180 } },
+          transitionSpec: {
+            animation: 'timing',
+            config: { duration: 130, easing: Easing.out(Easing.cubic) },
+          },
         }}
       >
         <Tabs.Screen name="index" />
         <Tabs.Screen name="orbit" />
-        <Tabs.Screen name="heart-action" />
+        <Tabs.Screen name="heart-action" options={{ lazy: true }} />
         <Tabs.Screen name="connect" />
         <Tabs.Screen name="live" />
-        <Tabs.Screen name="settings" options={{ href: null }} />
-        <Tabs.Screen name="memories" options={{ href: null }} />
+        <Tabs.Screen name="settings" options={{ href: null, lazy: true }} />
+        <Tabs.Screen name="memories" options={{ href: null, lazy: true }} />
       </Tabs>
     </View>
   );

@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { InteractionManager, StyleSheet, Text, View } from 'react-native';
 import { router, useFocusEffect, type Href } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CameraView, useCameraPermissions } from 'expo-camera';
@@ -77,8 +77,11 @@ export default function LiveScreen() {
 
   useFocusEffect(
     useCallback(() => {
-      void refresh();
+      const task = InteractionManager.runAfterInteractions(() => {
+        void refresh();
+      });
       return () => {
+        task.cancel();
         // Release local camera preview immediately when leaving the tab.
         setPreviewOpen(false);
       };
