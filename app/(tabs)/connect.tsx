@@ -251,7 +251,13 @@ export default function ConnectScreen() {
     if (!userId || busy) return;
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!perm.granted) return Alert.alert('Photo permission needed', 'Allow photo access in Settings.');
-    const res = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], allowsEditing: true, aspect: [1, 1], quality: 0.85 });
+    const res = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      allowsEditing: true,
+      aspect: [1, 1],
+      quality: 0.78,
+      base64: true,
+    });
     if (res.canceled || !res.assets[0]) return;
     setBusy(true);
     try {

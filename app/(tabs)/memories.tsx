@@ -137,7 +137,8 @@ export default function MemoriesScreen() {
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
       allowsEditing: true,
-      quality: 0.85,
+      quality: 0.78,
+      base64: true,
     });
     if (!result.canceled) setPhoto(result.assets[0] ?? null);
   }
@@ -163,7 +164,15 @@ export default function MemoriesScreen() {
           coupleId,
           cleanCaption,
           cleanDate || null,
-          photo ? { uri: photo.uri, fileName: photo.fileName, mimeType: photo.mimeType, fileSize: photo.fileSize } : undefined,
+          photo
+            ? {
+                uri: photo.uri,
+                base64: photo.base64,
+                fileName: photo.fileName,
+                mimeType: photo.mimeType,
+                fileSize: photo.fileSize,
+              }
+            : undefined,
         );
       }
       resetComposer();

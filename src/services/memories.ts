@@ -1,5 +1,6 @@
 import * as Crypto from 'expo-crypto';
 import { supabase } from '@/services/supabase';
+import { readImageBytes, resolveImageMeta, type UploadImageAsset } from '@/utils/imageUpload';
 
 export type Memory = {
   id: string;
@@ -11,7 +12,6 @@ export type Memory = {
 };
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
-const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/heic']);
 
 export async function loadMemories(coupleId: string) {
   if (!supabase) throw new Error('Supabase is not configured.');
@@ -29,26 +29,14 @@ export async function saveMemory(
   coupleId: string,
   caption: string,
   date: string | null,
-  asset?: { uri: string; fileName?: string | null; mimeType?: string | null; fileSize?: number | null },
+  asset?: UploadImageAsset,
 ) {
   if (!supabase) throw new Error('Supabase is not configured.');
   let path: string | null = null;
   if (asset) {
-    const contentType = (asset.mimeType ?? 'image/jpeg').toLowerCase();
-    if (!ALLOWED_MIME_TYPES.has(contentType)) {
-      throw new Error('Choose a JPEG, PNG, WebP, or HEIC image.');
-    }
-    if (asset.fileSize && asset.fileSize > MAX_IMAGE_BYTES) {
-      throw new Error('Photos must be 10 MB or smaller.');
-    }
-    const extension = (asset.fileName?.split('.').pop() || 'jpg').replace(/[^a-zA-Z0-9]/g, '').slice(0, 8) || 'jpg';
+    const { contentType, extension } = resolveImageMeta(asset);
+    const bytes = await readImageBytes(asset, MAX_IMAGE_BYTES, '10 MB');
     path = `${coupleId}/${userId}/${Crypto.randomUUID()}.${extension}`;
-    const response = await fetch(asset.uri);
-    if (!response.ok) throw new Error('Could not read the selected photo.');
-    const bytes = await response.arrayBuffer();
-    if (bytes.byteLength > MAX_IMAGE_BYTES) {
-      throw new Error('Photos must be 10 MB or smaller.');
-    }
     const { error } = await supabase.storage.from('memories').upload(path, bytes, { contentType, upsert: false });
     if (error) throw error;
   }
