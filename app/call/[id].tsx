@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Image, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CameraView, useCameraPermissions, useMicrophonePermissions } from 'expo-camera';
@@ -33,10 +33,12 @@ export default function CallScreen() {
   const [elapsedSec, setElapsedSec] = useState(0);
   const [mediaState, setMediaState] = useState<'idle' | 'ready' | 'pending'>('idle');
   const [mediaDetail, setMediaDetail] = useState<string | null>(null);
+  const [permDenied, setPermDenied] = useState<'mic' | 'camera' | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
 
   const connectStartedRef = useRef(false);
+  const permsRequestedRef = useRef(false);
   const timeoutFiredRef = useRef(false);
 
   const loadState = useCallback(async () => {
@@ -93,32 +95,49 @@ export default function CallScreen() {
     };
   }, [callId]);
 
-  // Connect permissions + LiveKit token once when call becomes active (no duplicate re-runs)
+  // Request microphone (and camera for video calls) right when call screen opens
+  const ensureCallPermissions = useCallback(async (isVideoCall: boolean) => {
+    const mic = micPerm?.granted ? micPerm : await requestMicPerm();
+    if (!mic.granted) {
+      setPermDenied('mic');
+      setMediaState('pending');
+      setMediaDetail('Microphone access is required for voice and video calls. Enable it in Settings.');
+      return false;
+    }
+    if (isVideoCall) {
+      const cam = cameraPerm?.granted ? cameraPerm : await requestCameraPerm();
+      if (!cam.granted) {
+        setCameraOn(false);
+        setPermDenied('camera');
+        setMediaState('pending');
+        setMediaDetail('Camera access is off. Voice works, or enable Camera in Settings for HD video.');
+        return false;
+      }
+    }
+    setPermDenied(null);
+    return true;
+  }, [micPerm, cameraPerm, requestMicPerm, requestCameraPerm]);
+
+  useEffect(() => {
+    if (!call || ['ended', 'declined', 'missed'].includes(call.status) || permsRequestedRef.current) return;
+    permsRequestedRef.current = true;
+    void ensureCallPermissions(call.call_type === 'video');
+  }, [call, ensureCallPermissions]);
+
+  // Connect LiveKit HD token once when call becomes active (no duplicate re-runs)
   useEffect(() => {
     if (!call || call.status !== 'active' || connectStartedRef.current) return;
     connectStartedRef.current = true;
     let cancelled = false;
 
     const connect = async () => {
-      const mic = micPerm?.granted ? micPerm : await requestMicPerm();
-      if (!mic.granted && !cancelled) {
-        setMediaState('pending');
-        setMediaDetail('Microphone permission is off. Enable it in Settings to speak.');
-      }
-      if (call.call_type === 'video') {
-        const cam = cameraPerm?.granted ? cameraPerm : await requestCameraPerm();
-        if (!cam.granted && !cancelled) {
-          setCameraOn(false);
-          setMediaState('pending');
-          setMediaDetail('Camera permission is off. Video preview is unavailable.');
-        }
-      }
+      await ensureCallPermissions(call.call_type === 'video');
       try {
         await requestLiveKitToken(call.couple_id, call.id);
         if (!cancelled) {
           setMediaState('ready');
           setMediaDetail(
-            'Call signaling & LiveKit room token are ready. Live two-way audio/video activates once @livekit/react-native is linked in a native build.',
+            'HD signaling & LiveKit room token are ready. Link @livekit/react-native + LiveKit Cloud secrets to stream live two-way HD audio & video.',
           );
         }
       } catch (error) {
@@ -126,7 +145,7 @@ export default function CallScreen() {
           setMediaState('pending');
           setMediaDetail(
             error instanceof Error
-              ? `Signaling connected. Live media pending: ${error.message}`
+              ? `Signaling connected. Live HD media pending: ${error.message}`
               : 'LiveKit credentials are not configured on Supabase yet.',
           );
         }
@@ -137,7 +156,7 @@ export default function CallScreen() {
     return () => {
       cancelled = true;
     };
-  }, [call, micPerm, cameraPerm, requestMicPerm, requestCameraPerm]);
+  }, [call, ensureCallPermissions]);
 
   // Active call timer
   useEffect(() => {
@@ -330,17 +349,28 @@ export default function CallScreen() {
               {statusLabel}
             </Text>
 
-            {call.status === 'active' && mediaState !== 'idle' ? (
+            {permDenied && !isEnded ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => void Linking.openSettings()}
+                style={styles.mediaPill}
+              >
+                <Ionicons name={permDenied === 'camera' ? 'videocam-off-outline' : 'mic-off-outline'} size={14} color="#FFB8B8" />
+                <Text style={styles.mediaPillText}>
+                  {permDenied === 'camera' ? 'Camera off · Open Settings' : 'Mic off · Open Settings'}
+                </Text>
+              </Pressable>
+            ) : call.status === 'active' && mediaState !== 'idle' ? (
               <Pressable
                 accessibilityRole="button"
                 onPress={() => {
-                  if (mediaDetail) Alert.alert('Call media status', mediaDetail);
+                  if (mediaDetail) Alert.alert('HD call status', mediaDetail);
                 }}
                 style={styles.mediaPill}
               >
                 <View style={[styles.mediaDot, mediaState === 'ready' && styles.mediaDotReady]} />
                 <Text style={styles.mediaPillText}>
-                  {mediaState === 'ready' ? 'Signaling ready · tap for info' : 'Media pending · tap for info'}
+                  {mediaState === 'ready' ? 'HD signaling ready · tap for info' : 'Media pending · tap for info'}
                 </Text>
               </Pressable>
             ) : null}
