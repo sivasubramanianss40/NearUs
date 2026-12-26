@@ -1017,7 +1017,7 @@ export default function HomeScreen() {
                 onPress={() => void pickHeroPhoto()}
                 style={styles.heroPhotoSlot}
               >
-                <Ionicons name="camera-outline" size={22} color={colors.textMuted} />
+                <Ionicons name="camera-outline" size={14} color={colors.textMuted} />
                 <Text style={styles.heroPhotoLabel}>Add photo</Text>
               </ScalePressable>
             )}
@@ -1393,16 +1393,18 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   heroPhotoSlot: {
-    width: 112,
-    height: 136,
-    borderRadius: radius.lg,
-    backgroundColor: colors.surface,
+    flexDirection: 'row',
+    height: 34,
+    paddingHorizontal: 12,
+    borderRadius: 17,
+    backgroundColor: 'rgba(9, 16, 15, 0.65)',
     borderWidth: 1,
-    borderStyle: 'dashed',
-    borderColor: colors.borderStrong,
+    borderColor: 'rgba(255, 255, 255, 0.16)',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
+    marginBottom: 4,
+    overflow: 'hidden',
   },
   heroPhotoLabel: {
     fontFamily: fontFamily.medium,
