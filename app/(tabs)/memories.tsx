@@ -260,12 +260,12 @@ export default function MemoriesScreen() {
   function hideUpcomingDate(key: string, label: string) {
     if (!coupleId) return;
     Alert.alert(
-      `Remove “${label}”?`,
-      'This hides it from your Upcoming Dates list without affecting your pairing or photos.',
+      `Delete “${label}”?`,
+      'This removes it permanently from your Upcoming Dates list.',
       [
         { text: 'Keep it', style: 'cancel' },
         {
-          text: 'Remove',
+          text: 'Delete',
           style: 'destructive',
           onPress: () => {
             setHiddenDates((prev) => {
@@ -280,47 +280,46 @@ export default function MemoriesScreen() {
     );
   }
 
-  function restoreHiddenDates() {
-    if (!coupleId) return;
-    tapHaptic();
-    setHiddenDates([]);
-    void AsyncStorage.removeItem(HIDDEN_DATES_KEY(coupleId)).catch(() => undefined);
-  }
-
-  function confirmDelete(item: Memory) {
-    Alert.alert('Delete this memory?', 'This removes it from your shared timeline for both of you.', [
-      { text: 'Keep it', style: 'cancel' },
-      {
-        text: 'Delete',
-        style: 'destructive',
-        onPress: async () => {
-          try {
-            await deleteMemory(item);
-            setItems((current) => {
-              const next = current.filter((row) => row.id !== item.id);
-              if (userId) {
-                const nextUrls = { ...urls };
-                delete nextUrls[item.id];
-                const snapshot: MemoriesSnapshot = {
-                  coupleId,
-                  pairedSince,
-                  partnerName,
-                  items: next,
-                  urls: nextUrls,
-                };
-                void AsyncStorage.setItem(MEMORIES_CACHE_KEY(userId), JSON.stringify(snapshot)).catch(() => undefined);
-              }
-              return next;
-            });
-            if (editing?.id === item.id) resetComposer();
-            if (viewerItem?.id === item.id) setViewerItem(null);
-            successHaptic();
-          } catch (error) {
-            Alert.alert('Could not delete memory', error instanceof Error ? error.message : 'Please try again.');
-          }
+  function confirmDelete(item: Memory, isDateOnly = false) {
+    Alert.alert(
+      isDateOnly ? `Delete “${item.caption || 'this date'}”?` : 'Delete this memory?',
+      isDateOnly
+        ? 'This permanently deletes the upcoming date for both of you.'
+        : 'This removes it from your shared timeline for both of you.',
+      [
+        { text: 'Keep it', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await deleteMemory(item);
+              setItems((current) => {
+                const next = current.filter((row) => row.id !== item.id);
+                if (userId) {
+                  const nextUrls = { ...urls };
+                  delete nextUrls[item.id];
+                  const snapshot: MemoriesSnapshot = {
+                    coupleId,
+                    pairedSince,
+                    partnerName,
+                    items: next,
+                    urls: nextUrls,
+                  };
+                  void AsyncStorage.setItem(MEMORIES_CACHE_KEY(userId), JSON.stringify(snapshot)).catch(() => undefined);
+                }
+                return next;
+              });
+              if (editing?.id === item.id) resetComposer();
+              if (viewerItem?.id === item.id) setViewerItem(null);
+              successHaptic();
+            } catch (error) {
+              Alert.alert('Could not delete', error instanceof Error ? error.message : 'Please try again.');
+            }
+          },
         },
-      },
-    ]);
+      ],
+    );
   }
 
   const upcomingDates: { key: string; label: string; days: number; dateStr: string; memory?: Memory }[] = [];
@@ -474,32 +473,31 @@ export default function MemoriesScreen() {
                       return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
                     })();
                     return (
-                      <View key={entry.key} style={styles.countdownCard}>
-                        <View style={styles.countdownTopRow}>
-                          <Text style={styles.countdownDays}>
-                            {entry.days === 0 ? 'Today' : `${entry.days}d`}
-                          </Text>
-                          <Pressable
-                            accessibilityRole="button"
-                            accessibilityLabel={`Delete ${entry.label}`}
-                            hitSlop={10}
-                            onPress={() => {
-                              tapHaptic();
-                              if (isAuthor && entry.memory) confirmDelete(entry.memory);
-                              else hideUpcomingDate(entry.key, entry.label);
-                            }}
-                            style={styles.countdownDelBtn}
-                          >
-                            <Ionicons name="trash-outline" size={14} color="#FCA5A5" />
-                          </Pressable>
-                        </View>
+                      <Pressable
+                        key={entry.key}
+                        accessibilityRole="button"
+                        accessibilityLabel={`${entry.label}, ${entry.days === 0 ? 'Today' : `${entry.days} days`}. Long press to delete.`}
+                        delayLongPress={380}
+                        onLongPress={() => {
+                          tapHaptic();
+                          if (isAuthor && entry.memory) confirmDelete(entry.memory, true);
+                          else hideUpcomingDate(entry.key, entry.label);
+                        }}
+                        style={({ pressed }) => [
+                          styles.countdownCard,
+                          pressed && styles.countdownCardPressed,
+                        ]}
+                      >
+                        <Text style={styles.countdownDays}>
+                          {entry.days === 0 ? 'Today' : `${entry.days}d`}
+                        </Text>
                         <Text style={styles.countdownLabel} numberOfLines={1}>
                           {entry.label}
                         </Text>
                         <Text style={styles.countdownDateSub} numberOfLines={1}>
                           {friendly}
                         </Text>
-                      </View>
+                      </Pressable>
                     );
                   })}
                 </ScrollView>
@@ -508,12 +506,8 @@ export default function MemoriesScreen() {
                   Save birthdays, trips, and special days for both of you.
                 </Text>
               )}
-              {hiddenDates.length > 0 ? (
-                <Pressable accessibilityRole="button" onPress={restoreHiddenDates} style={styles.restoreHiddenBtn}>
-                  <Text style={styles.restoreHiddenText}>
-                    Restore {hiddenDates.length} hidden {hiddenDates.length === 1 ? 'date' : 'dates'}
-                  </Text>
-                </Pressable>
+              {upcomingDates.length > 0 ? (
+                <Text style={styles.longPressHint}>Long press a card to delete permanently</Text>
               ) : null}
             </View>
 
@@ -930,31 +924,15 @@ const styles = StyleSheet.create({
     paddingVertical: 11,
     gap: 2,
   },
-  countdownTopRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
+  countdownCardPressed: {
+    opacity: 0.72,
+    borderColor: 'rgba(239, 68, 68, 0.35)',
   },
-  countdownDelBtn: {
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: 'rgba(239, 68, 68, 0.14)',
-    borderWidth: 1,
-    borderColor: 'rgba(239, 68, 68, 0.28)',
-  },
-  restoreHiddenBtn: {
-    alignSelf: 'flex-start',
-    paddingVertical: 2,
-  },
-  restoreHiddenText: {
-    fontFamily: fontFamily.medium,
+  longPressHint: {
+    fontFamily: fontFamily.regular,
     color: colors.textSubtle,
-    fontSize: 12,
-    textDecorationLine: 'underline',
+    fontSize: 11,
+    marginTop: 2,
   },
   countdownDays: {
     fontFamily: fontFamily.bold,
