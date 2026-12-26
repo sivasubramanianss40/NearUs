@@ -208,6 +208,53 @@ export async function clearLocalDeviceSession() {
   await SecureStore.deleteItemAsync(DEVICE_SESSION_ID).catch(() => undefined);
 }
 
+export type PushStatus = {
+  ready: boolean;
+  permissionGranted: boolean;
+  registered: boolean;
+  reason?: string;
+};
+
+export async function getPushRegistrationStatus(): Promise<PushStatus> {
+  if (!Device.isDevice) {
+    return { ready: false, permissionGranted: false, registered: false, reason: 'Physical phone required for push' };
+  }
+  const [perm, sessionId] = await Promise.all([
+    Notifications.getPermissionsAsync().catch(() => null),
+    SecureStore.getItemAsync(DEVICE_SESSION_ID).catch(() => null),
+  ]);
+  const permissionGranted = perm?.granted === true;
+  const registered = typeof sessionId === 'string' && sessionId.length > 0;
+  if (!permissionGranted) {
+    return { ready: false, permissionGranted: false, registered, reason: 'Notification permission is off' };
+  }
+  if (!registered) {
+    return { ready: false, permissionGranted: true, registered: false, reason: 'Tap to register this device' };
+  }
+  return { ready: true, permissionGranted: true, registered: true };
+}
+
+export async function sendLocalTestNotification(kind: 'moment' | 'emergency' = 'moment'): Promise<void> {
+  await setupNotificationPresentation();
+  const isEmergency = kind === 'emergency';
+  await Notifications.scheduleNotificationAsync({
+    content: {
+      title: isEmergency ? 'NearUs SOS test alert' : 'Warm hug from NearUs',
+      body: isEmergency
+        ? 'Testing your emergency alert sound & lockscreen banner.'
+        : 'Testing your custom NearUs notification sound & quick actions.',
+      sound: isEmergency ? 'nearus_emergency.wav' : 'nearus_moment.wav',
+      categoryIdentifier: isEmergency ? NOTIFICATION_CATEGORIES.emergency : NOTIFICATION_CATEGORIES.heartbeat,
+      data: { kind: isEmergency ? 'emergency' : 'heartbeat' },
+    },
+    trigger: {
+      type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
+      seconds: 2,
+      channelId: isEmergency ? NOTIFICATION_CHANNELS.emergency : NOTIFICATION_CHANNELS.moments,
+    },
+  });
+}
+
 export async function unregisterPushDevice() {
   if (!supabase) return;
   const sessionId = await SecureStore.getItemAsync(DEVICE_SESSION_ID);

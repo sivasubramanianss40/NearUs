@@ -13,7 +13,13 @@ import {
   saveMyLiveCheckinPreferences,
   type LiveCheckinPreferences,
 } from '@/services/liveCheckin';
-import { clearLocalDeviceSession } from '@/services/notifications';
+import {
+  clearLocalDeviceSession,
+  getPushRegistrationStatus,
+  registerPushDevice,
+  sendLocalTestNotification,
+  type PushStatus,
+} from '@/services/notifications';
 import { EmergencySetupModal } from '@/components/EmergencySetupModal';
 import { stopBackgroundLocationUpdates } from '@/services/backgroundLocation';
 import {
@@ -86,6 +92,8 @@ export default function SettingsScreen() {
   const [showSecurityLog, setShowSecurityLog] = useState(false);
   const [showPairingHistory, setShowPairingHistory] = useState(false);
   const [showSosGuide, setShowSosGuide] = useState(false);
+  const [pushStatus, setPushStatus] = useState<PushStatus | null>(null);
+  const [pushBusy, setPushBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -178,8 +186,51 @@ export default function SettingsScreen() {
   useFocusEffect(useCallback(() => {
     let active = true;
     void getWidgetDetailsEnabled().then((value) => { if (active) setWidgetDetails(value); }).catch(() => undefined);
+    void getPushRegistrationStatus().then((status) => { if (active) setPushStatus(status); }).catch(() => undefined);
     return () => { active = false; };
   }, []));
+
+  async function handleEnableOrTestPush() {
+    if (pushBusy) return;
+    tapHaptic();
+    setPushBusy(true);
+    try {
+      const ok = await registerPushDevice();
+      const status = await getPushRegistrationStatus();
+      setPushStatus(status);
+      if (ok && status.ready) {
+        successHaptic();
+        Alert.alert(
+          'Push notifications active',
+          'This device is registered. Send a quick test notification now to verify sound and actions?',
+          [
+            { text: 'Not now', style: 'cancel' },
+            {
+              text: 'Test moment',
+              onPress: () => { void sendLocalTestNotification('moment'); },
+            },
+            {
+              text: 'Test SOS',
+              onPress: () => { void sendLocalTestNotification('emergency'); },
+            },
+          ],
+        );
+      } else {
+        Alert.alert('Push not enabled', status.reason ?? 'Allow notifications in Android Settings and try again.');
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      setPushStatus({ ready: false, permissionGranted: false, registered: false, reason: msg });
+      Alert.alert(
+        'Push setup issue',
+        /firebase|fcm|credentials|initialized/i.test(msg)
+          ? `Firebase FCM V1 credentials are not linked in EAS yet.\n\nDetail: ${msg}`
+          : msg,
+      );
+    } finally {
+      setPushBusy(false);
+    }
+  }
 
   async function changeWidgetDetails(enabled: boolean) {
     tapHaptic();
@@ -439,7 +490,7 @@ export default function SettingsScreen() {
                   <Pressable
                     accessibilityRole="button"
                     onPress={() => { tapHaptic(); setShowSosGuide(true); }}
-                    style={[styles.navRow, styles.noBorder]}
+                    style={styles.navRow}
                   >
                     <View style={styles.iconBox}>
                       <Ionicons name="volume-high-outline" size={17} color={colors.accent} />
@@ -451,6 +502,32 @@ export default function SettingsScreen() {
                     <Ionicons name="chevron-forward" size={16} color={colors.textSubtle} />
                   </Pressable>
                 ) : null}
+
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={pushBusy}
+                  onPress={() => void handleEnableOrTestPush()}
+                  style={[styles.navRow, styles.noBorder]}
+                >
+                  <View style={[styles.iconBox, pushStatus?.ready && styles.iconBoxTeal]}>
+                    <Ionicons
+                      name={pushStatus?.ready ? 'checkmark-circle-outline' : 'notifications-outline'}
+                      size={17}
+                      color={pushStatus?.ready ? colors.accent : '#FFB8B8'}
+                    />
+                  </View>
+                  <View style={styles.flex}>
+                    <Text style={styles.rowTitle}>
+                      {pushBusy ? 'Checking push…' : pushStatus?.ready ? 'Push active · test sound' : 'Fix / enable push alerts'}
+                    </Text>
+                    <Text style={styles.rowSub} numberOfLines={2}>
+                      {pushStatus?.ready
+                        ? 'This device is registered. Tap to send a test alert.'
+                        : (pushStatus?.reason ?? 'Tap to register this device & test sound.')}
+                    </Text>
+                  </View>
+                  <Ionicons name="chevron-forward" size={16} color={colors.textSubtle} />
+                </Pressable>
               </View>
             </View>
 

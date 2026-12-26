@@ -471,8 +471,20 @@ export default function HomeScreen() {
   useEffect(() => {
     if (!accountLoaded || !userId || offlineSaved) return;
     if (!coupleId) { void unregisterPushDevice().catch(() => undefined); return; }
-    void registerPushDevice().catch(() => undefined);
+    void registerPushDevice().catch((err: unknown) => {
+      console.warn('Push registration failed:', err instanceof Error ? err.message : err);
+    });
   }, [accountLoaded, userId, coupleId, offlineSaved]);
+
+  useEffect(() => {
+    if (!userId || !coupleId || offlineSaved) return;
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        void registerPushDevice().catch(() => undefined);
+      }
+    });
+    return () => sub.remove();
+  }, [userId, coupleId, offlineSaved]);
 
   useEffect(() => {
     if (!coupleId || !supabase) return;
