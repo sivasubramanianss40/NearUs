@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Animated, Easing, PanResponder, StyleSheet, View } from 'react-native';
 import Svg, { Defs, LinearGradient, Path, Stop } from 'react-native-svg';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
@@ -15,7 +15,7 @@ type FlakeSpec = {
   tint: string;
 };
 
-// Slow, serene winter snowfall (11s–18.5s fall durations) in 3 depth layers
+// Slow, serene winter snowfall (11.6s–18.4s fall durations) in 3 depth layers
 const FALLING_FLAKES: FlakeSpec[] = [
   { id: 0, leftPct: 5, size: 2.8, opacity: 0.62, duration: 13800, delay: 0, driftX: 18, tint: '#F4FBFA' },
   { id: 1, leftPct: 12, size: 1.9, opacity: 0.40, duration: 17600, delay: 1800, driftX: -14, tint: '#DCEEEA' },
@@ -33,14 +33,6 @@ const FALLING_FLAKES: FlakeSpec[] = [
   { id: 13, leftPct: 48, size: 2.1, opacity: 0.44, duration: 16800, delay: 5800, driftX: -14, tint: '#E2F3EF' },
   { id: 14, leftPct: 79, size: 2.7, opacity: 0.54, duration: 14200, delay: 7200, driftX: 12, tint: '#F4FBFA' },
 ];
-
-type BurstFlake = {
-  id: number;
-  startX: number;
-  size: number;
-  driftX: number;
-  dropY: number;
-};
 
 function SingleFlake({ spec, fallHeight }: { spec: FlakeSpec; fallHeight: number }) {
   const prog = useRef(new Animated.Value(0)).current;
@@ -124,268 +116,311 @@ export function HomeSnowfallOverlay({ height = 780 }: { height?: number }) {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Realistic heightmap snowbank sitting flush on top of the rounded navbar pill
+// ---------------------------------------------------------------------------
+
+const SEGMENTS = 24;
+const SVG_HEIGHT = 24;
+const PILL_RADIUS = 31; // matches pillBar borderRadius: 31 in app/(tabs)/_layout.tsx
+const MAX_SNOW_HEIGHT = 13.5;
+
+/** Subtle baseline y matching the exact top arc of a rounded rectangle pill. */
+function pillTopY(x: number, w: number, baseY: number): number {
+  if (x < PILL_RADIUS) {
+    const dx = PILL_RADIUS - x;
+    const drop = PILL_RADIUS - Math.sqrt(Math.max(0, PILL_RADIUS * PILL_RADIUS - dx * dx));
+    return baseY + drop * 0.55;
+  }
+  if (x > w - PILL_RADIUS) {
+    const dx = x - (w - PILL_RADIUS);
+    const drop = PILL_RADIUS - Math.sqrt(Math.max(0, PILL_RADIUS * PILL_RADIUS - dx * dx));
+    return baseY + drop * 0.55;
+  }
+  return baseY;
+}
+
+/** Gentle natural multi-sine shape multiplier so drifts pile organically. */
+function shapeWeight(i: number): number {
+  const t = i / (SEGMENTS - 1);
+  // Taper softly near rounded pill shoulders
+  const edge = Math.sin(Math.PI * t);
+  const bump =
+    0.72 +
+    0.18 * Math.sin(t * Math.PI * 3.1 + 0.4) +
+    0.12 * Math.cos(t * Math.PI * 5.2 - 0.8);
+  return Math.max(0.2, Math.pow(edge, 0.55) * bump);
+}
+
+/** Builds a silky quadratic Bezier contour path hugging the pill top border. */
+function buildSnowPaths(heights: number[], w: number): { fill: string; crest: string } {
+  const startX = 16;
+  const endX = w - 16;
+  const span = endX - startX;
+  const baseLine = SVG_HEIGHT - 6; // aligns dead-on with the pill's top 1px border
+
+  const pts: { x: number; y: number; h: number }[] = [];
+  for (let i = 0; i < SEGMENTS; i++) {
+    const t = i / (SEGMENTS - 1);
+    const x = startX + t * span;
+    const base = pillTopY(x, w, baseLine);
+    const h = Math.max(0, heights[i]) * MAX_SNOW_HEIGHT;
+    pts.push({ x, y: base - h, h });
+  }
+
+  // Smooth top crest via midpoint quadratic curves
+  let crest = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const mx = (pts[i].x + pts[i + 1].x) / 2;
+    const my = (pts[i].y + pts[i + 1].y) / 2;
+    crest += ` Q ${pts[i].x.toFixed(1)} ${pts[i].y.toFixed(1)}, ${mx.toFixed(1)} ${my.toFixed(1)}`;
+  }
+  const last = pts[pts.length - 1];
+  crest += ` L ${last.x.toFixed(1)} ${last.y.toFixed(1)}`;
+
+  // Close along the exact bottom pill rim curvature so zero gap ever shows
+  let bottom = '';
+  for (let i = pts.length - 1; i >= 0; i--) {
+    const x = pts[i].x;
+    const by = pillTopY(x, w, baseLine) + 1.4;
+    bottom += ` L ${x.toFixed(1)} ${by.toFixed(1)}`;
+  }
+
+  const fill = `${crest}${bottom} Z`;
+  return { fill, crest };
+}
+
+type Puff = {
+  id: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  anim: Animated.Value;
+};
+
+function PuffFlake({ puff, onDone }: { puff: Puff; onDone: (id: number) => void }) {
+  useEffect(() => {
+    Animated.timing(puff.anim, {
+      toValue: 1,
+      duration: 680 + (puff.id % 3) * 140,
+      easing: Easing.out(Easing.quad),
+      useNativeDriver: true,
+    }).start(() => onDone(puff.id));
+  }, [puff, onDone]);
+
+  const tx = puff.anim.interpolate({ inputRange: [0, 1], outputRange: [0, puff.vx] });
+  const ty = puff.anim.interpolate({ inputRange: [0, 1], outputRange: [0, puff.vy] });
+  const op = puff.anim.interpolate({ inputRange: [0, 0.15, 0.78, 1], outputRange: [0.95, 0.85, 0.4, 0] });
+
+  return (
+    <Animated.View
+      pointerEvents="none"
+      style={{
+        position: 'absolute',
+        left: puff.x,
+        top: puff.y,
+        width: puff.size,
+        height: puff.size,
+        borderRadius: puff.size / 2,
+        backgroundColor: '#F6FCFB',
+        opacity: op,
+        transform: [{ translateX: tx }, { translateY: ty }],
+      }}
+    />
+  );
+}
+
 /**
- * Real gradually accumulating snowdrift resting right on top of the floating navbar pill.
- * Starts completely clear (0), slowly builds up over ~28 seconds as snow falls,
- * and can be brushed off anytime by swiping left or right across the top of the navbar.
+ * Pixel-perfect, gradually accumulating, spot-brushable snowdrift resting flush
+ * along the top edge of the floating bottom navigation pill.
+ * Swipe over any spot to brush ONLY that part away — leaving untouched snow standing.
  */
 export function NavbarSnowCap({ barWidth }: { barWidth: number }) {
   const reduced = useReducedMotion();
-  const [hasSnow, setHasSnow] = useState(reduced);
-  const [burstKey, setBurstKey] = useState(0);
-  const [burstDir, setBurstDir] = useState<1 | -1>(1);
-  const [burstActive, setBurstActive] = useState(false);
-
-  const capOpacity = useRef(new Animated.Value(reduced ? 0.82 : 0)).current;
-  const capSlideX = useRef(new Animated.Value(0)).current;
-  const capScaleY = useRef(new Animated.Value(reduced ? 1 : 0.04)).current;
-  const burstProg = useRef(new Animated.Value(0)).current;
-
-  const clearedRef = useRef(false);
-  const hasSnowRef = useRef(reduced);
-  const mountedRef = useRef(true);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const accumAnimRef = useRef<Animated.CompositeAnimation | null>(null);
-
   const w = Math.max(220, Math.min(420, barWidth));
+  const wRef = useRef(w);
+  wRef.current = w;
 
-  const burstFlakes = useMemo<BurstFlake[]>(
-    () => [
-      { id: 1, startX: w * 0.14, size: 3.6, driftX: 46, dropY: 62 },
-      { id: 2, startX: w * 0.26, size: 2.8, driftX: 60, dropY: 74 },
-      { id: 3, startX: w * 0.38, size: 4.0, driftX: 48, dropY: 68 },
-      { id: 4, startX: w * 0.50, size: 2.6, driftX: 66, dropY: 82 },
-      { id: 5, startX: w * 0.62, size: 3.8, driftX: 44, dropY: 64 },
-      { id: 6, startX: w * 0.74, size: 3.0, driftX: 56, dropY: 76 },
-      { id: 7, startX: w * 0.86, size: 3.4, driftX: 42, dropY: 60 },
-    ],
-    [w],
+  const heightsRef = useRef<number[]>(
+    Array.from({ length: SEGMENTS }, (_, i) => (reduced ? 0.65 * shapeWeight(i) : 0)),
   );
+  const [heights, setHeights] = useState<number[]>(heightsRef.current);
+  const [puffs, setPuffs] = useState<Puff[]>([]);
+  const puffSeqRef = useRef(0);
+  const lastHapticRef = useRef(0);
+  const lastTouchXRef = useRef<number | null>(null);
 
-  const startGradualAccumulation = (initialDelayMs: number) => {
-    if (reduced || !mountedRef.current) return;
-    if (timerRef.current) clearTimeout(timerRef.current);
-    accumAnimRef.current?.stop();
+  const removePuff = useCallback((id: number) => {
+    setPuffs((prev) => prev.filter((p) => p.id !== id));
+  }, []);
 
-    capSlideX.setValue(0);
-    capOpacity.setValue(0);
-    capScaleY.setValue(0.04);
-    clearedRef.current = false;
-    hasSnowRef.current = false;
-    setHasSnow(false);
+  const spawnPuffAt = useCallback((localX: number, dir: number) => {
+    const nowId = ++puffSeqRef.current;
+    const spawned: Puff[] = [0, 1, 2].map((k) => ({
+      id: nowId * 10 + k,
+      x: Math.max(8, Math.min(wRef.current - 8, localX + (k - 1) * 7)),
+      y: 12 + (k % 2) * 3,
+      vx: dir * (16 + k * 9) + (k - 1) * 6,
+      vy: 20 + k * 14,
+      size: 2.2 + (k % 2) * 1.1,
+      anim: new Animated.Value(0),
+    }));
+    setPuffs((prev) => [...prev.slice(-18), ...spawned]);
+  }, []);
 
-    timerRef.current = setTimeout(() => {
-      if (!mountedRef.current || clearedRef.current) return;
-      hasSnowRef.current = true;
-      setHasSnow(true);
-
-      // Build up gently and realistically over ~26 seconds in soft stages
-      const anim = Animated.parallel([
-        Animated.sequence([
-          Animated.timing(capOpacity, {
-            toValue: 0.32,
-            duration: 6000,
-            easing: Easing.out(Easing.quad),
-            useNativeDriver: true,
-          }),
-          Animated.timing(capOpacity, {
-            toValue: 0.68,
-            duration: 9500,
-            easing: Easing.inOut(Easing.ease),
-            useNativeDriver: true,
-          }),
-          Animated.timing(capOpacity, {
-            toValue: 0.92,
-            duration: 10500,
-            easing: Easing.inOut(Easing.ease),
-            useNativeDriver: true,
-          }),
-        ]),
-        Animated.timing(capScaleY, {
-          toValue: 1,
-          duration: 26000,
-          easing: Easing.inOut(Easing.quad),
-          useNativeDriver: true,
-        }),
-      ]);
-      accumAnimRef.current = anim;
-      anim.start();
-    }, initialDelayMs);
-  };
-
+  // Gradual realistic snowfall accumulation: adds tiny dustings & gently relaxes neighbors
   useEffect(() => {
-    mountedRef.current = true;
-    startGradualAccumulation(3200);
+    if (reduced) return;
+    let interval: ReturnType<typeof setInterval> | null = null;
+    const startDelay = setTimeout(() => {
+      interval = setInterval(() => {
+        const cur = heightsRef.current.slice();
+        let changed = false;
+
+        // Add subtle snow to 3 random spots each tick (takes ~28-35s to fill lushly)
+        for (let s = 0; s < 3; s++) {
+          const idx = Math.floor(Math.random() * SEGMENTS);
+          const cap = Math.min(1, shapeWeight(idx) * 1.05);
+          if (cur[idx] < cap) {
+            cur[idx] = Math.min(cap, cur[idx] + 0.042 + Math.random() * 0.025);
+            changed = true;
+          }
+        }
+
+        // Gentle neighbor diffusion so piles stay silky and organic (never spiky)
+        const next = cur.slice();
+        for (let i = 1; i < SEGMENTS - 1; i++) {
+          const avg = (cur[i - 1] + cur[i] * 2 + cur[i + 1]) / 4;
+          if (Math.abs(avg - cur[i]) > 0.008) {
+            next[i] = cur[i] + (avg - cur[i]) * 0.22;
+            changed = true;
+          }
+        }
+
+        if (changed) {
+          heightsRef.current = next;
+          setHeights(next);
+        }
+      }, 650);
+    }, 1800);
+
     return () => {
-      mountedRef.current = false;
-      if (timerRef.current) clearTimeout(timerRef.current);
-      accumAnimRef.current?.stop();
+      clearTimeout(startDelay);
+      if (interval) clearInterval(interval);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reduced]);
 
-  const sweepAway = (direction: 1 | -1) => {
-    if (clearedRef.current || !hasSnowRef.current) return;
-    clearedRef.current = true;
-    hasSnowRef.current = false;
-    accumAnimRef.current?.stop();
-    tapHaptic();
-    setBurstDir(direction);
-    setBurstKey((k) => k + 1);
-    setBurstActive(true);
-    setHasSnow(false);
+  const brushAt = useCallback((localX: number, dir: number) => {
+    const curW = wRef.current;
+    const startX = 16;
+    const span = Math.max(1, curW - 32);
+    const norm = Math.max(0, Math.min(1, (localX - startX) / span));
+    const centerIdx = norm * (SEGMENTS - 1);
 
-    burstProg.setValue(0);
-    Animated.parallel([
-      Animated.timing(capSlideX, {
-        toValue: direction * 84,
-        duration: 240,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(capOpacity, {
-        toValue: 0,
-        duration: 220,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(capScaleY, {
-        toValue: 0.08,
-        duration: 220,
-        useNativeDriver: true,
-      }),
-      Animated.timing(burstProg, {
-        toValue: 1,
-        duration: 1450,
-        easing: Easing.out(Easing.quad),
-        useNativeDriver: true,
-      }),
-    ]).start(({ finished }) => {
-      if (finished && mountedRef.current) setBurstActive(false);
-    });
+    const cur = heightsRef.current.slice();
+    let brushedAmount = 0;
 
-    // Stay clear for 8s, then slowly start dusting and accumulating again from zero
-    startGradualAccumulation(8000);
-  };
+    // Only carve away snow within a tight local brush radius (~2.1 segments)
+    for (let i = 0; i < SEGMENTS; i++) {
+      const dist = Math.abs(i - centerIdx);
+      if (dist <= 2.1 && cur[i] > 0.01) {
+        const falloff = Math.cos((dist / 2.2) * (Math.PI / 2));
+        const remove = Math.min(cur[i], falloff * 0.62);
+        cur[i] = Math.max(0, cur[i] - remove);
+        brushedAmount += remove;
+      }
+    }
+
+    if (brushedAmount > 0.04) {
+      heightsRef.current = cur;
+      setHeights(cur);
+      spawnPuffAt(localX, dir);
+      const now = Date.now();
+      if (now - lastHapticRef.current > 120) {
+        lastHapticRef.current = now;
+        tapHaptic();
+      }
+    }
+  }, [spawnPuffAt]);
+
+  const hasAnySnow = heights.some((h) => h > 0.03);
+  const hasAnySnowRef = useRef(hasAnySnow);
+  hasAnySnowRef.current = hasAnySnow;
 
   const panResponder = useRef(
     PanResponder.create({
+      onStartShouldSetPanResponder: () => false,
       onMoveShouldSetPanResponder: (evt, gs) => {
-        if (!hasSnowRef.current || clearedRef.current || evt.nativeEvent.touches.length !== 1) return false;
-        return Math.abs(gs.dx) > 8 && Math.abs(gs.dx) > Math.abs(gs.dy) * 1.1;
+        if (!hasAnySnowRef.current || evt.nativeEvent.touches.length !== 1) return false;
+        return Math.abs(gs.dx) > 4 || Math.abs(gs.dy) > 6;
       },
       onPanResponderTerminationRequest: () => false,
-      onPanResponderMove: (_, gs) => {
-        if (clearedRef.current || !hasSnowRef.current) return;
-        const clamped = Math.max(-56, Math.min(56, gs.dx * 0.65));
-        capSlideX.setValue(clamped);
-        if (Math.abs(gs.dx) > 34) {
-          sweepAway(gs.dx >= 0 ? 1 : -1);
-        }
+      onPanResponderGrant: (evt) => {
+        const x = evt.nativeEvent.locationX + 12;
+        lastTouchXRef.current = x;
+        brushAt(x, 1);
       },
-      onPanResponderRelease: (_, gs) => {
-        if (clearedRef.current || !hasSnowRef.current) return;
-        if (Math.abs(gs.dx) > 20 || Math.abs(gs.vx) > 0.24) {
-          sweepAway(gs.dx >= 0 ? 1 : -1);
-          return;
-        }
-        Animated.timing(capSlideX, {
-          toValue: 0,
-          duration: 180,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver: true,
-        }).start();
+      onPanResponderMove: (evt, gs) => {
+        const x = evt.nativeEvent.locationX + 12;
+        const prevX = lastTouchXRef.current ?? x;
+        const dir = x >= prevX ? 1 : -1;
+        lastTouchXRef.current = x;
+        brushAt(x, dir || (gs.dx >= 0 ? 1 : -1));
+      },
+      onPanResponderRelease: () => {
+        lastTouchXRef.current = null;
       },
       onPanResponderTerminate: () => {
-        if (clearedRef.current || !hasSnowRef.current) return;
-        Animated.timing(capSlideX, {
-          toValue: 0,
-          duration: 180,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver: true,
-        }).start();
+        lastTouchXRef.current = null;
       },
     }),
   ).current;
 
+  const { fill, crest } = buildSnowPaths(heights, w);
+
   return (
     <View style={[styles.navCapAnchor, { width: w }]} pointerEvents="box-none">
-      {/* Gradual soft snowdrift hugging the rounded top edge of the floating navbar pill */}
-      <Animated.View
-        pointerEvents="none"
-        style={[
-          styles.capVisual,
-          {
-            opacity: capOpacity,
-            transform: [{ translateX: capSlideX }, { scaleY: capScaleY }],
-          },
-        ]}
-      >
-        <Svg width={w} height={18} viewBox={`0 0 ${w} 18`}>
-          <Defs>
-            <LinearGradient id="navSnowGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-              <Stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.95" />
-              <Stop offset="62%" stopColor="#E4F2EE" stopOpacity="0.86" />
-              <Stop offset="100%" stopColor="#A9CFC7" stopOpacity="0.22" />
-            </LinearGradient>
-          </Defs>
-          <Path
-            d={`M28 15
-                C ${w * 0.14} 3, ${w * 0.22} 2, ${w * 0.30} 9
-                C ${w * 0.39} 13, ${w * 0.46} 1, ${w * 0.54} 5
-                C ${w * 0.62} 8, ${w * 0.70} 0, ${w * 0.79} 7
-                C ${w * 0.86} 11, ${w * 0.90} 6, ${w - 28} 15
-                L ${w - 28} 17
-                L 28 17 Z`}
-            fill="url(#navSnowGrad)"
-          />
-        </Svg>
-      </Animated.View>
+      {/* Pixel-perfect layered snowdrift aligned directly on the pill's top edge */}
+      {hasAnySnow ? (
+        <View pointerEvents="none" style={styles.svgWrap}>
+          <Svg width={w} height={SVG_HEIGHT} viewBox={`0 0 ${w} ${SVG_HEIGHT}`}>
+            <Defs>
+              <LinearGradient id="snowBodyGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+                <Stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.98" />
+                <Stop offset="52%" stopColor="#EBF5F3" stopOpacity="0.90" />
+                <Stop offset="88%" stopColor="#B8D7D1" stopOpacity="0.62" />
+                <Stop offset="100%" stopColor="#8DB8B0" stopOpacity="0.18" />
+              </LinearGradient>
+            </Defs>
+            {/* Main soft snowbank body */}
+            <Path d={fill} fill="url(#snowBodyGrad)" />
+            {/* Crisp luminous frosted crest highlight */}
+            <Path
+              d={crest}
+              stroke="rgba(255, 255, 255, 0.92)"
+              strokeWidth={1.1}
+              strokeLinecap="round"
+              fill="none"
+            />
+          </Svg>
+        </View>
+      ) : null}
 
-      {/* Swipe strip right along top of the navbar to brush off settled snow */}
-      {hasSnow && !reduced ? (
+      {/* Exact localized swipe/brush strip hugging the top rim of the navbar */}
+      {hasAnySnow && !reduced ? (
         <View
           style={styles.swipeStrip}
           {...panResponder.panHandlers}
-          accessibilityLabel="Swipe to clear snow from navigation bar"
+          accessibilityLabel="Swipe across snow to brush away that spot"
         />
       ) : null}
 
-      {/* Gentle tumble burst when snow is swept away */}
-      {burstActive ? (
-        <View key={burstKey} style={styles.burstLayer} pointerEvents="none">
-          {burstFlakes.map((f) => {
-            const tx = burstProg.interpolate({
-              inputRange: [0, 1],
-              outputRange: [0, burstDir * f.driftX],
-            });
-            const ty = burstProg.interpolate({
-              inputRange: [0, 1],
-              outputRange: [0, f.dropY],
-            });
-            const op = burstProg.interpolate({
-              inputRange: [0, 0.14, 0.75, 1],
-              outputRange: [0.92, 0.86, 0.45, 0],
-            });
-            return (
-              <Animated.View
-                key={f.id}
-                style={{
-                  position: 'absolute',
-                  top: 6,
-                  left: f.startX,
-                  width: f.size,
-                  height: f.size,
-                  borderRadius: f.size / 2,
-                  backgroundColor: '#F4FBFA',
-                  opacity: op,
-                  transform: [{ translateX: tx }, { translateY: ty }],
-                }}
-              />
-            );
-          })}
-        </View>
-      ) : null}
+      {/* Falling spark particles brushed off right under your finger */}
+      {puffs.map((p) => (
+        <PuffFlake key={p.id} puff={p} onDone={removePuff} />
+      ))}
     </View>
   );
 }
@@ -397,30 +432,23 @@ const styles = StyleSheet.create({
     zIndex: 4,
   },
   navCapAnchor: {
+    // baseLine is at SVG_HEIGHT - 6 (y = 18), so top = -18 places the snow bottom
+    // pixel-for-pixel onto the navbar pill's exact top border (y = 0).
     position: 'absolute',
-    top: -12,
-    height: 18,
+    top: -(SVG_HEIGHT - 6),
+    height: SVG_HEIGHT,
     alignSelf: 'center',
     zIndex: 20,
   },
-  capVisual: {
+  svgWrap: {
     width: '100%',
-    height: 18,
-    alignItems: 'center',
-    transformOrigin: 'bottom',
+    height: SVG_HEIGHT,
   },
   swipeStrip: {
     position: 'absolute',
-    top: -6,
-    left: 14,
-    right: 14,
-    height: 28,
-  },
-  burstLayer: {
-    position: 'absolute',
-    top: 0,
-    left: 0,
-    right: 0,
-    height: 96,
+    top: 2,
+    left: 12,
+    right: 12,
+    height: 26,
   },
 });
