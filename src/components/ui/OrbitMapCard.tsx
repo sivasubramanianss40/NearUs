@@ -8,6 +8,7 @@ import { formatTelemetry } from '@/services/telemetry';
 import { tapHaptic } from '@/services/haptics';
 import { formatRelativeTime, isLocationStale } from '@/utils/format';
 import { SkeletonBlock } from '@/components/ui/Skeleton';
+import { Avatar } from '@/components/ui/Avatar';
 import { colors, fontFamily, radius } from '@/theme/tokens';
 
 export type MapLayer = 'satellite' | 'street' | 'dark';
@@ -431,13 +432,13 @@ export function OrbitMapCard({
               { left: mapState.partnerPos.x - 21, top: mapState.partnerPos.y - 21 },
             ]}
           >
-            {partnerPhoto ? (
-              <Image source={{ uri: partnerPhoto }} style={styles.partnerPinImg} resizeMode="cover" />
-            ) : (
-              <View style={styles.partnerPinFallback}>
-                <Ionicons name="person" size={16} color={colors.accent} />
-              </View>
-            )}
+            <Avatar
+              uri={partnerPhoto}
+              name={partnerName}
+              size={38}
+              accent
+              borderWidth={0}
+            />
           </Pressable>
         ) : null}
       </Animated.View>

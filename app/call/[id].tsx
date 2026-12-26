@@ -12,6 +12,7 @@ import { getAvatarUrl } from '@/services/profile';
 import { resolveConnectedUser } from '@/services/sessionCache';
 import { successHaptic, tapHaptic } from '@/services/haptics';
 import { ScalePressable } from '@/components/ui/Motion';
+import { Avatar } from '@/components/ui/Avatar';
 import { colors, fontFamily } from '@/theme/tokens';
 import { Alert } from '@/services/alert';
 
@@ -404,13 +405,7 @@ export default function CallScreen() {
           {/* Center calm portrait + status */}
           <View style={styles.centerStage}>
             <View style={styles.avatarRing}>
-              {partnerPhoto ? (
-                <Image source={{ uri: partnerPhoto }} style={styles.avatarImg} />
-              ) : (
-                <View style={styles.avatarFallback}>
-                  <Ionicons name="person-outline" size={40} color={colors.textMuted} />
-                </View>
-              )}
+              <Avatar uri={partnerPhoto} name={partnerName} size={106} accent borderWidth={0} />
             </View>
             <Text style={styles.nameText} numberOfLines={1}>{partnerName}</Text>
             <Text style={[styles.statusText, call.status === 'active' && styles.statusActive]}>

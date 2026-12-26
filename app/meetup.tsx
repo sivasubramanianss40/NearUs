@@ -26,6 +26,7 @@ import { updateNearUsLastMetWidget } from '@/services/widget';
 import { successHaptic, tapHaptic, warningHaptic } from '@/services/haptics';
 import { MeetupQrScannerModal } from '@/components/MeetupQrScannerModal';
 import { ScalePressable } from '@/components/ui/UiBundle';
+import { Avatar } from '@/components/ui/Avatar';
 import { Alert } from '@/services/alert';
 import { colors, fontFamily, radius } from '@/theme/tokens';
 
@@ -327,13 +328,7 @@ export default function MeetupScreen() {
               <View style={styles.celebrationPortrait}>
                 <Animated.View style={[styles.haloRing, { transform: [{ scale: haloPulse }] }]} />
                 <View style={styles.togetherAvatarRing}>
-                  {partnerPhoto ? (
-                    <Image source={{ uri: partnerPhoto }} style={styles.togetherAvatar} resizeMode="cover" />
-                  ) : (
-                    <View style={styles.avatarFallback}>
-                      <Ionicons name="heart" size={24} color={colors.accent} />
-                    </View>
-                  )}
+                  <Avatar uri={partnerPhoto} name={partnerName} size={64} accent borderWidth={0} />
                 </View>
                 <View style={styles.heartBadge}>
                   <Ionicons name="heart" size={12} color={colors.background} />
@@ -378,13 +373,7 @@ export default function MeetupScreen() {
             <View style={styles.heroCard}>
               <View style={styles.bridgeRow}>
                 <View style={styles.selfPortraitRing}>
-                  {myPhoto ? (
-                    <Image source={{ uri: myPhoto }} style={styles.bridgeAvatar} resizeMode="cover" />
-                  ) : (
-                    <View style={styles.avatarFallbackSmall}>
-                      <Ionicons name="person-outline" size={16} color="#DCE6E2" />
-                    </View>
-                  )}
+                  <Avatar uri={myPhoto} name={null} size={44} borderWidth={0} />
                 </View>
 
                 <View style={styles.bridgeLineWrap}>
@@ -405,13 +394,7 @@ export default function MeetupScreen() {
                 </View>
 
                 <View style={styles.partnerPortraitRing}>
-                  {partnerPhoto ? (
-                    <Image source={{ uri: partnerPhoto }} style={styles.bridgeAvatar} resizeMode="cover" />
-                  ) : (
-                    <View style={styles.avatarFallbackSmall}>
-                      <Ionicons name="person-outline" size={16} color={colors.accent} />
-                    </View>
-                  )}
+                  <Avatar uri={partnerPhoto} name={partnerName} size={44} accent borderWidth={0} />
                 </View>
               </View>
 

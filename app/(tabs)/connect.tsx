@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
 import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
+import { Avatar } from '@/components/ui/Avatar';
 import { supabase, uniqueChannelName } from '@/services/supabase';
 import {
   acceptInvitation,
@@ -479,6 +480,7 @@ export default function ConnectScreen() {
                     style={styles.heroBgImg}
                     resizeMode="cover"
                     blurRadius={14}
+                    onError={() => setPartnerAvatarUrl(null)}
                   />
                   <Svg style={StyleSheet.absoluteFill} width="100%" height="100%">
                     <Defs>
@@ -495,13 +497,7 @@ export default function ConnectScreen() {
 
               <View style={styles.partnerRow}>
                 <View style={styles.partnerAvatarWrap}>
-                  {partnerAvatarUrl ? (
-                    <Image source={{ uri: partnerAvatarUrl }} style={styles.partnerAvatar} resizeMode="cover" />
-                  ) : (
-                    <View style={styles.avatarFallback}>
-                      <Ionicons name="person-outline" size={22} color={colors.accent} />
-                    </View>
-                  )}
+                  <Avatar uri={partnerAvatarUrl} name={partnerName} size={52} accent borderWidth={1.5} />
                   <View style={styles.onlineDot} />
                 </View>
                 <View style={styles.flex}>
@@ -783,18 +779,7 @@ export default function ConnectScreen() {
               onPress={() => { tapHaptic(); setShowProfileEdit((v) => !v); }}
               style={styles.profileSummary}
             >
-              {avatarUrl ? (
-                <Image
-                  source={{ uri: avatarUrl }}
-                  style={styles.myAvatar}
-                  resizeMode="cover"
-                  onError={() => setAvatarUrl(null)}
-                />
-              ) : (
-                <View style={styles.myAvatarFallback}>
-                  <Ionicons name="person-outline" size={18} color={colors.textMuted} />
-                </View>
-              )}
+              <Avatar uri={avatarUrl} name={savedName} size={42} />
               <View style={styles.flex}>
                 <Text style={styles.rowTitle} numberOfLines={1}>{savedName || 'Your profile'}</Text>
                 <Text style={styles.cardSub} numberOfLines={1}>

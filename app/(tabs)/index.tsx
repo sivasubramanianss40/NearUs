@@ -46,6 +46,7 @@ import { daysSinceLastMet, defaultMeetupState, formatLastMetShort, loadMeetupSta
 import { successHaptic, tapHaptic, warningHaptic } from '@/services/haptics';
 import { distanceKm, formatDaysTogether, formatRelativeTime, isLocationStale } from '@/utils/format';
 import { AffectionIcon, FocusInput, ModernButton, ModernRefreshScroll, NavIcon, NearUsLogo, PairingBond, ScalePressable } from '@/components/ui/UiBundle';
+import { Avatar } from '@/components/ui/Avatar';
 import { markBootReady } from '@/services/bootState';
 import { colors, fontFamily, radius, spacing } from '@/theme/tokens';
 import { Alert } from '@/services/alert';
@@ -902,7 +903,13 @@ export default function HomeScreen() {
                 <Rect x="0" y="0" width="100%" height="100%" fill="url(#heroBottomFade)" />
               </Svg>
             </Pressable>
-          ) : null}
+          ) : (
+            <View style={styles.heroEmptyBackdrop} pointerEvents="none">
+              <View style={styles.heroEmptyRing}>
+                <Avatar uri={null} name={partnerName} size={96} accent borderWidth={1} />
+              </View>
+            </View>
+          )}
 
           {/* 1. Minimal Brand Header overlaid cleanly at top */}
           <View style={styles.topBar}>
@@ -935,13 +942,12 @@ export default function HomeScreen() {
           <View style={styles.statusStrip}>
             <Pressable accessibilityRole="button" onPress={() => router.push(CONNECT_ROUTE)} style={styles.partnerBadge}>
               <View style={styles.avatarWrap}>
-                {partnerPhoto ? (
-                  <Image source={{ uri: partnerPhoto }} style={styles.stripAvatar} />
-                ) : (
-                  <View style={styles.stripAvatarFallback}>
-                    <Ionicons name="person-outline" size={18} color={colors.textMuted} />
-                  </View>
-                )}
+                <Avatar
+                  uri={partnerPhoto}
+                  name={partnerName}
+                  size={42}
+                  accent={Boolean(partnerName)}
+                />
                 {partnerActive ? (
                   <Animated.View
                     pointerEvents="none"
@@ -1359,6 +1365,23 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     position: 'relative',
     backgroundColor: colors.background,
+  },
+  heroEmptyBackdrop: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: 'flex-end',
+    justifyContent: 'flex-end',
+    paddingRight: 28,
+    paddingBottom: 62,
+    opacity: 0.42,
+  },
+  heroEmptyRing: {
+    width: 112,
+    height: 112,
+    borderRadius: 56,
+    borderWidth: 1,
+    borderColor: 'rgba(45, 212, 191, 0.22)',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   heroBgImage: {
     ...StyleSheet.absoluteFillObject,
