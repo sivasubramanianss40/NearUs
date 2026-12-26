@@ -130,9 +130,11 @@ export default function MemoriesScreen() {
 
   async function choosePhoto() {
     tapHaptic();
-    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!permission.granted) {
-      return Alert.alert('Photo permission needed', 'Allow photo access in device settings to add a picture.');
+    if (Platform.OS === 'ios') {
+      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permission.granted) {
+        return Alert.alert('Photo permission needed', 'Allow photo access in device settings to add a picture.');
+      }
     }
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],

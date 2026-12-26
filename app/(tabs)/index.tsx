@@ -533,10 +533,12 @@ export default function HomeScreen() {
   const pickMyProfilePhoto = async () => {
     if (!userId) return;
     tapHaptic();
-    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!perm.granted) {
-      Alert.alert('Photo permission needed', 'Allow photo access in device settings to update your profile picture.');
-      return;
+    if (Platform.OS === 'ios') {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert('Photo permission needed', 'Allow photo access in device settings to update your profile picture.');
+        return;
+      }
     }
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
@@ -560,10 +562,12 @@ export default function HomeScreen() {
   const pickHeroPhoto = async () => {
     if (!userId) return;
     tapHaptic();
-    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!perm.granted) {
-      Alert.alert('Photo permission needed', 'Allow photo access in device settings to pick a fallback photo.');
-      return;
+    if (Platform.OS === 'ios') {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert('Photo permission needed', 'Allow photo access in device settings to pick a fallback photo.');
+        return;
+      }
     }
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
