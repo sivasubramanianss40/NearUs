@@ -213,7 +213,6 @@ export default function TabsLayout() {
   const pathname = usePathname();
   const currentIdxRef = useRef(swipeIndexForPath(pathname));
   const keyboardOpenRef = useRef(false);
-  const swipeAnimatingRef = useRef(false);
   const swipeX = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
@@ -235,11 +234,10 @@ export default function TabsLayout() {
     () =>
       PanResponder.create({
         onMoveShouldSetPanResponder: (evt, gesture) => {
-          if (keyboardOpenRef.current || swipeAnimatingRef.current) return false;
+          if (keyboardOpenRef.current) return false;
           if (evt.nativeEvent.touches.length !== 1) return false;
           const idx = currentIdxRef.current;
           if (idx < 0) return false;
-          // Easy, natural horizontal grab that still respects vertical scrolling.
           return (
             Math.abs(gesture.dx) > 12 &&
             Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.25
@@ -251,65 +249,47 @@ export default function TabsLayout() {
           const goingRight = gesture.dx > 0;
           const atEdge =
             (goingRight && idx <= 0) || (!goingRight && idx >= SWIPE_TABS.length - 1);
-          const factor = atEdge ? 0.14 : 0.52;
-          const limit = atEdge ? 26 : 78;
-          const clamped = Math.max(-limit, Math.min(limit, gesture.dx * factor));
+          const factor = atEdge ? 0.08 : 0.18;
+          const clamped = Math.max(-18, Math.min(18, gesture.dx * factor));
           swipeX.setValue(clamped);
         },
         onPanResponderRelease: (_, gesture) => {
           const idx = currentIdxRef.current;
-          const quickFlick = Math.abs(gesture.vx) > 0.28 && Math.abs(gesture.dx) > 18;
-          const farDrag = Math.abs(gesture.dx) > 40;
-          const shouldSwitch = idx >= 0 && (farDrag || quickFlick);
+          const threshold = Math.abs(gesture.dx) > 38 || Math.abs(gesture.vx) > 0.28;
           let targetIdx = idx;
 
-          if (shouldSwitch) {
+          if (idx >= 0 && threshold) {
             if (gesture.dx < 0 && idx < SWIPE_TABS.length - 1) targetIdx = idx + 1;
             else if (gesture.dx > 0 && idx > 0) targetIdx = idx - 1;
           }
 
           if (targetIdx !== idx && targetIdx >= 0 && targetIdx < SWIPE_TABS.length) {
-            const goingNext = targetIdx > idx;
-            swipeAnimatingRef.current = true;
+            const enterFrom = targetIdx > idx ? 12 : -12;
             tapHaptic();
             currentIdxRef.current = targetIdx;
-
-            // Smooth directional handoff: glide out, switch tab, glide in from opposite edge.
+            router.navigate(SWIPE_TABS[targetIdx].href as unknown as Href);
+            swipeX.setValue(enterFrom);
             Animated.timing(swipeX, {
-              toValue: goingNext ? -56 : 56,
-              duration: 75,
-              easing: Easing.out(Easing.quad),
+              toValue: 0,
+              duration: 180,
+              easing: Easing.out(Easing.cubic),
               useNativeDriver: true,
-            }).start(() => {
-              router.navigate(SWIPE_TABS[targetIdx].href as unknown as Href);
-              swipeX.setValue(goingNext ? 48 : -48);
-              Animated.timing(swipeX, {
-                toValue: 0,
-                duration: 210,
-                easing: Easing.out(Easing.cubic),
-                useNativeDriver: true,
-              }).start(() => {
-                swipeAnimatingRef.current = false;
-              });
-            });
+            }).start();
             return;
           }
 
-          Animated.spring(swipeX, {
+          Animated.timing(swipeX, {
             toValue: 0,
-            damping: 20,
-            stiffness: 320,
-            mass: 0.65,
+            duration: 140,
+            easing: Easing.out(Easing.cubic),
             useNativeDriver: true,
           }).start();
         },
         onPanResponderTerminate: () => {
-          if (swipeAnimatingRef.current) return;
-          Animated.spring(swipeX, {
+          Animated.timing(swipeX, {
             toValue: 0,
-            damping: 20,
-            stiffness: 320,
-            mass: 0.65,
+            duration: 140,
+            easing: Easing.out(Easing.cubic),
             useNativeDriver: true,
           }).start();
         },
