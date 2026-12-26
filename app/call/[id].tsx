@@ -5,7 +5,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CameraView, useCameraPermissions, useMicrophonePermissions } from 'expo-camera';
 import { Ionicons } from '@expo/vector-icons';
 import { supabase, uniqueChannelName } from '@/services/supabase';
-import { answerCall, declineCall, endCall, loadCall, requestLiveKitToken, startCall, callHref, type CallSession } from '@/services/calls';
+import { answerCall, declineCall, endCall, loadCall, requestLiveKitToken, startCall, callHref, type CallSession, type LiveKitTokenPayload } from '@/services/calls';
+import { ensureLiveKitGlobals, isLiveKitAvailable, startCallAudioSession, stopCallAudioSession } from '@/services/livekit';
+import type { LiveKitCallView as LiveKitCallViewType, LiveKitConnectionStatus } from '@/components/LiveKitCallView';
 import { getAvatarUrl } from '@/services/profile';
 import { resolveConnectedUser } from '@/services/sessionCache';
 import { successHaptic, tapHaptic } from '@/services/haptics';
@@ -33,6 +35,7 @@ export default function CallScreen() {
   const [elapsedSec, setElapsedSec] = useState(0);
   const [mediaState, setMediaState] = useState<'idle' | 'ready' | 'pending'>('idle');
   const [mediaDetail, setMediaDetail] = useState<string | null>(null);
+  const [livekitSession, setLivekitSession] = useState<LiveKitTokenPayload | null>(null);
   const [permDenied, setPermDenied] = useState<'mic' | 'camera' | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -133,11 +136,20 @@ export default function CallScreen() {
     const connect = async () => {
       await ensureCallPermissions(call.call_type === 'video');
       try {
-        await requestLiveKitToken(call.couple_id, call.id);
-        if (!cancelled) {
+        const payload = await requestLiveKitToken(call.couple_id, call.id);
+        if (cancelled) return;
+        const nativeReady = ensureLiveKitGlobals() && isLiveKitAvailable();
+        if (nativeReady) {
+          await startCallAudioSession(call.call_type === 'video');
+          if (!cancelled) {
+            setLivekitSession(payload);
+            setMediaState('ready');
+            setMediaDetail(null);
+          }
+        } else {
           setMediaState('ready');
           setMediaDetail(
-            'HD signaling & LiveKit room token are ready. Link @livekit/react-native + LiveKit Cloud secrets to stream live two-way HD audio & video.',
+            'LiveKit room token is ready, but this app build does not include the native WebRTC module yet. Rebuild the APK to stream live HD audio & video.',
           );
         }
       } catch (error) {
@@ -157,6 +169,34 @@ export default function CallScreen() {
       cancelled = true;
     };
   }, [call, ensureCallPermissions]);
+
+  // Tear down native call AudioSession when call ends or screen unmounts
+  useEffect(() => {
+    if (call && ['ended', 'declined', 'missed'].includes(call.status)) {
+      setLivekitSession(null);
+      void stopCallAudioSession();
+    }
+  }, [call]);
+
+  useEffect(() => {
+    return () => {
+      void stopCallAudioSession();
+    };
+  }, []);
+
+  const handleLiveKitStatus = useCallback((status: LiveKitConnectionStatus, detail?: string) => {
+    if (status === 'connected') {
+      setMediaState('ready');
+      setMediaDetail(null);
+    } else if (status === 'error') {
+      setMediaState('pending');
+      setMediaDetail(detail ? `Live HD error: ${detail}` : 'Could not connect to LiveKit media server.');
+    }
+  }, []);
+
+  const handleFlipCamera = useCallback(() => {
+    setCameraFacing((f) => (f === 'front' ? 'back' : 'front'));
+  }, []);
 
   // Active call timer
   useEffect(() => {
@@ -252,7 +292,11 @@ export default function CallScreen() {
   const isCallee = !!(call && userId && call.callee_id === userId);
   const isEnded = !!(call && ['ended', 'declined', 'missed'].includes(call.status));
   const isVideo = call?.call_type === 'video';
-  const showLocalPreview = !!(call?.status === 'active' && isVideo && cameraOn && cameraPerm?.granted);
+  const liveKitActive = Boolean(call?.status === 'active' && livekitSession && isLiveKitAvailable());
+  const LiveKitViewComponent = liveKitActive
+    ? (require('@/components/LiveKitCallView') as { LiveKitCallView: typeof LiveKitCallViewType }).LiveKitCallView
+    : null;
+  const showLocalPreview = !!(call?.status === 'active' && isVideo && cameraOn && cameraPerm?.granted && !liveKitActive);
 
   const statusLabel = !call
     ? ''
@@ -278,6 +322,28 @@ export default function CallScreen() {
         },
       ]}
     >
+      {/* LiveKit full-screen HD call stage (when token + native module are ready) */}
+      {liveKitActive && livekitSession && LiveKitViewComponent ? (
+        <LiveKitViewComponent
+          serverUrl={livekitSession.url}
+          token={livekitSession.token}
+          isVideo={isVideo}
+          micMuted={micMuted}
+          speakerOn={speakerOn}
+          cameraOn={cameraOn}
+          cameraFacing={cameraFacing}
+          partnerName={partnerName}
+          partnerPhoto={partnerPhoto}
+          timerText={formatTimer(elapsedSec)}
+          onFlipCamera={handleFlipCamera}
+          onConnectionStatus={handleLiveKitStatus}
+          onRoomDisconnected={() => {
+            setLivekitSession(null);
+            void stopCallAudioSession();
+          }}
+        />
+      ) : null}
+
       {/* Top bar */}
       <View style={styles.topRow}>
         <Pressable
@@ -331,6 +397,8 @@ export default function CallScreen() {
             </ScalePressable>
           </View>
         </View>
+      ) : liveKitActive ? (
+        <View style={styles.flex} pointerEvents="none" />
       ) : (
         <>
           {/* Center calm portrait + status */}
@@ -375,9 +443,12 @@ export default function CallScreen() {
               </Pressable>
             ) : null}
           </View>
+        </>
+      )}
 
-          {/* Bottom controls */}
-          <View style={styles.controlsWrap}>
+      {!loading && call ? (
+        /* Bottom controls */
+        <View style={styles.controlsWrap}>
             {isEnded ? (
               <View style={styles.endedActions}>
                 <ScalePressable
@@ -496,8 +567,7 @@ export default function CallScreen() {
               </View>
             )}
           </View>
-        </>
-      )}
+      ) : null}
     </View>
   );
 }
@@ -535,6 +605,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    zIndex: 20,
   },
   topIconBtn: {
     width: 40,
@@ -657,6 +728,7 @@ const styles = StyleSheet.create({
     width: '100%',
     maxWidth: 380,
     alignSelf: 'center',
+    zIndex: 20,
   },
   activeControls: {
     gap: 16,

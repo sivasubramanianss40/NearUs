@@ -10,7 +10,10 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import * as Updates from 'expo-updates';
 import * as Notifications from 'expo-notifications';
 import '@/services/backgroundLocation';
+import { ensureLiveKitGlobals } from '@/services/livekit';
 import { colors } from '@/theme/tokens';
+
+ensureLiveKitGlobals();
 import { AppAlertHost } from '@/components/AppAlertHost';
 import { EmergencyCallAlert } from '@/components/EmergencyCallAlert';
 import { IncomingCallBanner } from '@/components/IncomingCallBanner';

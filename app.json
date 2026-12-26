@@ -39,6 +39,15 @@
         }
       ],
       [
+        "@livekit/react-native-expo-plugin",
+        {
+          "android": {
+            "audioType": "communication"
+          }
+        }
+      ],
+      "@config-plugins/react-native-webrtc",
+      [
         "expo-location",
         {
           "locationWhenInUsePermission": "NearUs uses your location to share your current place with your partner when you turn sharing on.",

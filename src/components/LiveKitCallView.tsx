@@ -1,0 +1,427 @@
+import { useEffect, useRef } from 'react';
+import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Ionicons } from '@expo/vector-icons';
+import {
+  LiveKitRoom,
+  VideoTrack,
+  isTrackReference,
+  useConnectionState,
+  useLocalParticipant,
+  useRemoteParticipants,
+  useTracks,
+} from '@livekit/react-native';
+import { ConnectionState, Track, VideoPresets } from 'livekit-client';
+import { applyCallAudioOutput } from '@/services/livekit';
+import { tapHaptic } from '@/services/haptics';
+import { colors, fontFamily } from '@/theme/tokens';
+
+export type LiveKitConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'error';
+
+type LiveKitCallViewProps = {
+  serverUrl: string;
+  token: string;
+  isVideo: boolean;
+  micMuted: boolean;
+  speakerOn: boolean;
+  cameraOn: boolean;
+  cameraFacing: 'front' | 'back';
+  partnerName: string;
+  partnerPhoto: string | null;
+  timerText: string;
+  onFlipCamera: () => void;
+  onConnectionStatus: (status: LiveKitConnectionStatus, detail?: string) => void;
+  onRoomDisconnected: () => void;
+};
+
+export function LiveKitCallView({
+  serverUrl,
+  token,
+  isVideo,
+  micMuted,
+  speakerOn,
+  cameraOn,
+  cameraFacing,
+  partnerName,
+  partnerPhoto,
+  timerText,
+  onFlipCamera,
+  onConnectionStatus,
+  onRoomDisconnected,
+}: LiveKitCallViewProps) {
+  return (
+    <LiveKitRoom
+      serverUrl={serverUrl}
+      token={token}
+      connect
+      audio={{
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      }}
+      video={
+        isVideo
+          ? {
+              resolution: VideoPresets.h720.resolution,
+              facingMode: cameraFacing === 'front' ? 'user' : 'environment',
+            }
+          : false
+      }
+      options={{
+        adaptiveStream: true,
+        dynacast: true,
+        videoCaptureDefaults: {
+          resolution: VideoPresets.h720.resolution,
+        },
+        publishDefaults: {
+          videoSimulcastLayers: [VideoPresets.h360, VideoPresets.h540],
+        },
+      }}
+      onConnected={() => onConnectionStatus('connected')}
+      onDisconnected={() => onRoomDisconnected()}
+      onError={(err) => onConnectionStatus('error', err.message)}
+    >
+      <LiveKitCallStage
+        isVideo={isVideo}
+        micMuted={micMuted}
+        speakerOn={speakerOn}
+        cameraOn={cameraOn}
+        cameraFacing={cameraFacing}
+        partnerName={partnerName}
+        partnerPhoto={partnerPhoto}
+        timerText={timerText}
+        onFlipCamera={onFlipCamera}
+        onConnectionStatus={onConnectionStatus}
+      />
+    </LiveKitRoom>
+  );
+}
+
+type StageProps = Omit<LiveKitCallViewProps, 'serverUrl' | 'token' | 'onRoomDisconnected'>;
+
+function LiveKitCallStage({
+  isVideo,
+  micMuted,
+  speakerOn,
+  cameraOn,
+  cameraFacing,
+  partnerName,
+  partnerPhoto,
+  timerText,
+  onFlipCamera,
+  onConnectionStatus,
+}: StageProps) {
+  const insets = useSafeAreaInsets();
+  const connectionState = useConnectionState();
+  const { localParticipant } = useLocalParticipant();
+  const remoteParticipants = useRemoteParticipants();
+  const tracks = useTracks([Track.Source.Camera], { onlySubscribed: false });
+  const prevFacingRef = useRef<'front' | 'back'>(cameraFacing);
+
+  const remoteTrack = tracks.find(
+    (t) => isTrackReference(t) && !t.participant.isLocal && !t.publication.isMuted,
+  );
+  const localTrack = tracks.find(
+    (t) => isTrackReference(t) && t.participant.isLocal,
+  );
+  const partnerJoined = remoteParticipants.length > 0;
+  const partnerSpeaking = remoteParticipants.some((p) => p.isSpeaking);
+
+  // Reflect LiveKit connection state cleanly to the parent call screen
+  useEffect(() => {
+    if (connectionState === ConnectionState.Connected) {
+      onConnectionStatus('connected');
+    } else if (
+      connectionState === ConnectionState.Reconnecting ||
+      connectionState === ConnectionState.SignalReconnecting
+    ) {
+      onConnectionStatus('reconnecting');
+    } else if (connectionState === ConnectionState.Connecting) {
+      onConnectionStatus('connecting');
+    }
+  }, [connectionState, onConnectionStatus]);
+
+  // Sync mute state to LiveKit local mic track
+  useEffect(() => {
+    if (connectionState !== ConnectionState.Connected) return;
+    void localParticipant.setMicrophoneEnabled(!micMuted).catch(() => undefined);
+  }, [connectionState, localParticipant, micMuted]);
+
+  // Sync camera enabled state to LiveKit local video track
+  useEffect(() => {
+    if (!isVideo || connectionState !== ConnectionState.Connected) return;
+    void localParticipant.setCameraEnabled(cameraOn).catch(() => undefined);
+  }, [isVideo, connectionState, localParticipant, cameraOn]);
+
+  // Sync speaker / earpiece routing
+  useEffect(() => {
+    void applyCallAudioOutput(speakerOn);
+  }, [speakerOn]);
+
+  // Flip front / back camera on live WebRTC track
+  useEffect(() => {
+    if (prevFacingRef.current === cameraFacing) return;
+    prevFacingRef.current = cameraFacing;
+    if (!isVideo || !cameraOn) return;
+
+    const pub = localParticipant.getTrackPublication(Track.Source.Camera);
+    const mediaTrack = pub?.videoTrack?.mediaStreamTrack as
+      | (MediaStreamTrack & { _switchCamera?: () => void })
+      | undefined;
+
+    if (typeof mediaTrack?._switchCamera === 'function') {
+      try {
+        mediaTrack._switchCamera();
+        return;
+      } catch {
+        // Fall through to restartTrack
+      }
+    }
+    const videoTrack = pub?.videoTrack as
+      | { restartTrack?: (opts: { facingMode: string }) => Promise<void> }
+      | undefined;
+    if (typeof videoTrack?.restartTrack === 'function') {
+      void videoTrack
+        .restartTrack({ facingMode: cameraFacing === 'front' ? 'user' : 'environment' })
+        .catch(() => undefined);
+    }
+  }, [cameraFacing, cameraOn, isVideo, localParticipant]);
+
+  const showRemoteVideo = Boolean(isVideo && remoteTrack && isTrackReference(remoteTrack));
+  const showLocalPip = Boolean(isVideo && cameraOn && localTrack && isTrackReference(localTrack));
+
+  const statusLine = !partnerJoined
+    ? 'Waiting for partner to join…'
+    : connectionState === ConnectionState.Reconnecting
+      ? 'Reconnecting HD…'
+      : timerText;
+
+  return (
+    <View style={StyleSheet.absoluteFill}>
+      {/* Full-screen remote HD video when available */}
+      {showRemoteVideo && remoteTrack && isTrackReference(remoteTrack) ? (
+        <View style={StyleSheet.absoluteFill}>
+          <VideoTrack trackRef={remoteTrack} style={StyleSheet.absoluteFillObject} objectFit="cover" />
+          <View style={styles.remoteScrimTop} />
+          <View style={styles.remoteScrimBottom} />
+        </View>
+      ) : (
+        /* Calm portrait stage for audio calls or when partner camera is off */
+        <View style={styles.portraitStage}>
+          <View style={[styles.avatarRing, partnerSpeaking && styles.avatarRingSpeaking]}>
+            {partnerPhoto ? (
+              <Image source={{ uri: partnerPhoto }} style={styles.avatarImg} />
+            ) : (
+              <View style={styles.avatarFallback}>
+                <Ionicons name="person-outline" size={40} color={colors.textMuted} />
+              </View>
+            )}
+          </View>
+          <Text style={styles.nameText} numberOfLines={1}>
+            {partnerName}
+          </Text>
+          <Text style={[styles.timerText, partnerJoined && styles.timerActive]}>
+            {statusLine}
+          </Text>
+          <View style={styles.hdPill}>
+            <View
+              style={[
+                styles.hdDot,
+                connectionState === ConnectionState.Connected && styles.hdDotLive,
+                connectionState === ConnectionState.Reconnecting && styles.hdDotWarn,
+              ]}
+            />
+            <Text style={styles.hdPillText}>
+              {connectionState === ConnectionState.Connected
+                ? partnerJoined
+                  ? isVideo
+                    ? 'HD video · partner camera off'
+                    : 'HD voice connected'
+                  : 'HD room ready'
+                : connectionState === ConnectionState.Reconnecting
+                  ? 'Reconnecting…'
+                  : 'Connecting HD…'}
+            </Text>
+          </View>
+        </View>
+      )}
+
+      {/* Subtle partner overlay badge when remote video fills the screen */}
+      {showRemoteVideo ? (
+        <View style={[styles.remoteHeader, { top: Math.max(insets.top + 68, 80) }]}>
+          <Text style={styles.remoteName} numberOfLines={1}>
+            {partnerName}
+          </Text>
+          <Text style={styles.remoteTimer}>{statusLine}</Text>
+        </View>
+      ) : null}
+
+      {/* Local camera preview PiP */}
+      {showLocalPip && localTrack && isTrackReference(localTrack) ? (
+        <View style={[styles.pipCard, { top: Math.max(insets.top + 68, 80) }]}>
+          <VideoTrack
+            trackRef={localTrack}
+            style={StyleSheet.absoluteFillObject}
+            objectFit="cover"
+            mirror={cameraFacing === 'front'}
+            zOrder={1}
+          />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Switch camera"
+            onPress={() => {
+              tapHaptic();
+              onFlipCamera();
+            }}
+            style={styles.flipPipBtn}
+          >
+            <Ionicons name="camera-reverse-outline" size={16} color={colors.text} />
+          </Pressable>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  portraitStage: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+    paddingHorizontal: 24,
+  },
+  avatarRing: {
+    width: 116,
+    height: 116,
+    borderRadius: 58,
+    borderWidth: 1.5,
+    borderColor: 'rgba(255, 255, 255, 0.14)',
+    padding: 4,
+    backgroundColor: colors.surface,
+    overflow: 'hidden',
+    marginBottom: 4,
+  },
+  avatarRingSpeaking: {
+    borderColor: colors.accent,
+    borderWidth: 2,
+  },
+  avatarImg: {
+    width: '100%',
+    height: '100%',
+    borderRadius: 54,
+  },
+  avatarFallback: {
+    flex: 1,
+    borderRadius: 54,
+    backgroundColor: 'rgba(255, 255, 255, 0.04)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  nameText: {
+    fontFamily: fontFamily.bold,
+    color: colors.text,
+    fontSize: 28,
+    fontWeight: '700',
+    letterSpacing: -0.5,
+    textAlign: 'center',
+  },
+  timerText: {
+    fontFamily: fontFamily.medium,
+    color: colors.textMuted,
+    fontSize: 15,
+    fontVariant: ['tabular-nums'],
+  },
+  timerActive: {
+    color: colors.accent,
+  },
+  hdPill: {
+    marginTop: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 13,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  hdDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: colors.textSubtle,
+  },
+  hdDotLive: {
+    backgroundColor: colors.accent,
+  },
+  hdDotWarn: {
+    backgroundColor: '#F59E0B',
+  },
+  hdPillText: {
+    fontFamily: fontFamily.regular,
+    color: colors.textMuted,
+    fontSize: 12,
+  },
+  remoteScrimTop: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 140,
+    backgroundColor: 'rgba(9, 16, 15, 0.42)',
+  },
+  remoteScrimBottom: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    height: 190,
+    backgroundColor: 'rgba(9, 16, 15, 0.56)',
+  },
+  remoteHeader: {
+    position: 'absolute',
+    left: 20,
+    maxWidth: 210,
+    gap: 2,
+    zIndex: 8,
+  },
+  remoteName: {
+    fontFamily: fontFamily.bold,
+    color: colors.text,
+    fontSize: 20,
+    fontWeight: '700',
+    letterSpacing: -0.3,
+  },
+  remoteTimer: {
+    fontFamily: fontFamily.medium,
+    color: colors.accent,
+    fontSize: 13.5,
+    fontVariant: ['tabular-nums'],
+  },
+  pipCard: {
+    position: 'absolute',
+    right: 20,
+    width: 112,
+    height: 156,
+    borderRadius: 18,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.22)',
+    backgroundColor: colors.surface,
+    zIndex: 10,
+  },
+  flipPipBtn: {
+    position: 'absolute',
+    bottom: 8,
+    right: 8,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: 'rgba(9, 16, 15, 0.72)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 12,
+  },
+});
