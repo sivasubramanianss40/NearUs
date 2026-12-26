@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Image, Pressable, Share, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Image, Linking, Pressable, Share, StyleSheet, Text, View } from 'react-native';
 import { router, useFocusEffect, type Href } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
@@ -98,6 +98,7 @@ export default function ConnectScreen() {
   const [scannerOpen, setScannerOpen] = useState(false);
   const [showProfileEdit, setShowProfileEdit] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [creatingInvite, setCreatingInvite] = useState(false);
   const [sending, setSending] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -248,9 +249,19 @@ export default function ConnectScreen() {
   }
 
   async function pickAvatar() {
-    if (!userId || busy) return;
+    if (busy || uploadingPhoto) return;
+    tapHaptic();
+    const uid = userId ?? (await resolveConnectedUser().catch(() => null))?.id ?? null;
+    if (!uid) {
+      return Alert.alert('Sign in required', 'Please sign in again before uploading a photo.');
+    }
     const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!perm.granted) return Alert.alert('Photo permission needed', 'Allow photo access in Settings.');
+    if (!perm.granted) {
+      return Alert.alert('Photo permission needed', 'Allow photo access in Settings to upload your profile picture.', [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Open Settings', onPress: () => void Linking.openSettings() },
+      ]);
+    }
     const res = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
       allowsEditing: true,
@@ -259,17 +270,29 @@ export default function ConnectScreen() {
       base64: true,
     });
     if (res.canceled || !res.assets[0]) return;
+    const asset = res.assets[0];
+    setUploadingPhoto(true);
     setBusy(true);
     try {
-      const path = await uploadProfileAvatar(userId, avatarPath, res.assets[0]);
+      const path = await uploadProfileAvatar(uid, avatarPath, asset);
+      setUserId(uid);
       setAvatarPath(path);
-      setAvatarUrl(await getAvatarUrl(path));
+      const nextSigned = await getAvatarUrl(path);
+      setAvatarUrl(nextSigned ?? asset.uri);
       successHaptic();
-      Alert.alert('Photo updated', partnerName ? `${firstPartner} will now see this photo behind their greeting on Home.` : 'Your profile photo is updated.');
-      await refresh();
+      Alert.alert(
+        'Photo updated',
+        partnerName
+          ? `${firstPartner} will now see this photo behind their greeting on Home.`
+          : 'Your profile photo is updated.',
+      );
+      void refresh();
     } catch (error) {
       Alert.alert('Could not update photo', error instanceof Error ? error.message : 'Please try again.');
-    } finally { setBusy(false); }
+    } finally {
+      setUploadingPhoto(false);
+      setBusy(false);
+    }
   }
 
   async function clearAvatar() {
@@ -724,7 +747,12 @@ export default function ConnectScreen() {
               style={styles.profileSummary}
             >
               {avatarUrl ? (
-                <Image source={{ uri: avatarUrl }} style={styles.myAvatar} resizeMode="cover" />
+                <Image
+                  source={{ uri: avatarUrl }}
+                  style={styles.myAvatar}
+                  resizeMode="cover"
+                  onError={() => setAvatarUrl(null)}
+                />
               ) : (
                 <View style={styles.myAvatarFallback}>
                   <Ionicons name="person-outline" size={18} color={colors.textMuted} />
@@ -749,13 +777,19 @@ export default function ConnectScreen() {
                 <View style={styles.rowGap}>
                   <ScalePressable
                     accessibilityRole="button"
-                    disabled={busy}
+                    disabled={busy || uploadingPhoto}
                     onPress={() => void pickAvatar()}
                     containerStyle={styles.flex}
-                    style={styles.neutralBtn}
+                    style={[styles.neutralBtn, uploadingPhoto && styles.uploadingBtn]}
                   >
-                    <Ionicons name="camera-outline" size={16} color={colors.text} />
-                    <Text style={styles.neutralBtnText}>{avatarUrl ? 'Change photo' : 'Upload photo'}</Text>
+                    {uploadingPhoto ? (
+                      <ActivityIndicator size="small" color={colors.accent} />
+                    ) : (
+                      <Ionicons name="camera-outline" size={16} color={colors.text} />
+                    )}
+                    <Text style={styles.neutralBtnText}>
+                      {uploadingPhoto ? 'Uploading…' : avatarUrl ? 'Change photo' : 'Upload photo'}
+                    </Text>
                   </ScalePressable>
                   {avatarPath ? (
                     <ScalePressable
@@ -1226,6 +1260,7 @@ const styles = StyleSheet.create({
   },
   rowTitle: { fontFamily: fontFamily.medium, color: colors.text, fontSize: 15, fontWeight: '600' },
   profileExpand: { gap: 12 },
+  uploadingBtn: { opacity: 0.72, borderColor: 'rgba(45, 212, 191, 0.34)' },
 
   actionRow: {
     flexDirection: 'row',
