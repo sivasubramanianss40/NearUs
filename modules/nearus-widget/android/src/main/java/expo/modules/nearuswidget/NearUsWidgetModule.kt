@@ -144,7 +144,7 @@ class NearUsWidgetModule : Module() {
     }
 
     AsyncFunction("playEmergencyAlarm") {
-      val context = appContext.reactContext?.applicationContext ?: return@AsyncFunction
+      val context = appContext.reactContext?.applicationContext ?: return@AsyncFunction Unit
       startAlarm(context)
     }
 
@@ -160,7 +160,7 @@ class NearUsWidgetModule : Module() {
     }
 
     AsyncFunction("openEmergencyAlertSettings") {
-      val context = appContext.reactContext?.applicationContext ?: return@AsyncFunction
+      val context = appContext.reactContext?.applicationContext ?: return@AsyncFunction Unit
       val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
           putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
@@ -177,7 +177,7 @@ class NearUsWidgetModule : Module() {
     }
 
     AsyncFunction("openDndPolicySettings") {
-      val context = appContext.reactContext?.applicationContext ?: return@AsyncFunction
+      val context = appContext.reactContext?.applicationContext ?: return@AsyncFunction Unit
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
         val intent = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).apply {
           addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
