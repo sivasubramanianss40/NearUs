@@ -1,6 +1,7 @@
 package expo.modules.nearuswidget
 
 import android.content.Context
+import android.content.ComponentName
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.runtime.Composable
@@ -8,23 +9,23 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.glance.ExperimentalGlanceApi
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.ImageProvider
 import androidx.glance.LocalSize
-import androidx.glance.action.actionStartActivity
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.provideContent
+import androidx.glance.appwidget.action.actionStartActivity
+import androidx.glance.action.clickable
 import androidx.glance.background
-import androidx.glance.clickable
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
 import androidx.glance.layout.Column
 import androidx.glance.layout.Row
 import androidx.glance.layout.Spacer
-import androidx.glance.layout.defaultWeight
 import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
@@ -77,6 +78,7 @@ class NearUsWidgetReceiver : GlanceAppWidgetReceiver() {
 }
 
 @Composable
+@OptIn(ExperimentalGlanceApi::class)
 private fun WidgetContent(context: Context, partnerName: String, lastTouch: String, paired: Boolean, showDetails: Boolean) {
   val size = LocalSize.current
   val compact = size.width < 230.dp
@@ -142,7 +144,9 @@ private fun WidgetContent(context: Context, partnerName: String, lastTouch: Stri
 
 private fun widgetIntent(context: Context, url: String): Intent =
   (context.packageManager.getLaunchIntentForPackage(context.packageName)
-    ?: Intent(Intent.ACTION_MAIN).setPackage(context.packageName))
+    ?: Intent(Intent.ACTION_MAIN).setComponent(
+      ComponentName(context.packageName, "${context.packageName}.MainActivity")
+    ))
     .setAction(Intent.ACTION_VIEW)
     .setData(Uri.parse(url))
     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)

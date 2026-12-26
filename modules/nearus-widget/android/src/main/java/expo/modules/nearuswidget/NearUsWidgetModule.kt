@@ -1,6 +1,7 @@
 package expo.modules.nearuswidget
 
 import android.content.Context
+import androidx.glance.appwidget.updateAll
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
