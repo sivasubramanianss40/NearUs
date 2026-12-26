@@ -1,6 +1,6 @@
 import * as Crypto from 'expo-crypto';
 import { supabase } from '@/services/supabase';
-import { readImageBytes, resolveImageMeta, type UploadImageAsset } from '@/utils/imageUpload';
+import { resolveImageMeta, uploadImageToBucket, type UploadImageAsset } from '@/utils/imageUpload';
 
 export type Memory = {
   id: string;
@@ -34,11 +34,9 @@ export async function saveMemory(
   if (!supabase) throw new Error('Supabase is not configured.');
   let path: string | null = null;
   if (asset) {
-    const { contentType, extension } = resolveImageMeta(asset);
-    const bytes = await readImageBytes(asset, MAX_IMAGE_BYTES, '10 MB');
+    const { extension } = resolveImageMeta(asset);
     path = `${coupleId}/${userId}/${Crypto.randomUUID()}.${extension}`;
-    const { error } = await supabase.storage.from('memories').upload(path, bytes, { contentType, upsert: false });
-    if (error) throw error;
+    await uploadImageToBucket('memories', path, asset, MAX_IMAGE_BYTES, '10 MB');
   }
   const { error } = await supabase.rpc('create_memory', { caption_text: caption.trim(), object_path: path, for_date: date });
   if (error) {

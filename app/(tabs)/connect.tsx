@@ -150,7 +150,11 @@ export default function ConnectScreen() {
       setName(profile.display_name);
       setSavedName(profile.display_name);
       setAvatarPath(profile.avatar_url);
-      setAvatarUrl(myAv);
+      if (myAv) {
+        setAvatarUrl(myAv);
+      } else if (!profile.avatar_url) {
+        setAvatarUrl(null);
+      }
       setPairing(currentPairing?.pairing ?? null);
       setPartnerId(pId);
       setPartnerName(currentPairing?.partner.display_name ?? null);
