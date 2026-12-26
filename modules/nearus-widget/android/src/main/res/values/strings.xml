@@ -1,0 +1,4 @@
+<resources>
+  <string name="nearus_widget_name">NearUs</string>
+  <string name="nearus_widget_description">A private connection glance and one-tap affection actions.</string>
+</resources>
