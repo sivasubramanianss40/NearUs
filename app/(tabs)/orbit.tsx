@@ -160,13 +160,13 @@ export default function OrbitScreen() {
     let active = true;
     void resolveExactPlaceName(mine).then((name) => { if (active) setMyPlace(name); });
     return () => { active = false; };
-  }, [mine?.latitude?.toFixed(3), mine?.longitude?.toFixed(3)]);
+  }, [mine?.latitude?.toFixed(4), mine?.longitude?.toFixed(4)]);
 
   useEffect(() => {
     let active = true;
     void resolveExactPlaceName(partner).then((name) => { if (active) setPartnerPlace(name); });
     return () => { active = false; };
-  }, [partner?.latitude?.toFixed(3), partner?.longitude?.toFixed(3)]);
+  }, [partner?.latitude?.toFixed(4), partner?.longitude?.toFixed(4)]);
 
   useEffect(() => {
     if (!partnerId) return;
