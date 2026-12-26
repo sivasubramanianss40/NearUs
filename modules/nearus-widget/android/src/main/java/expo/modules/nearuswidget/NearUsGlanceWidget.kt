@@ -13,8 +13,10 @@ import androidx.compose.ui.unit.sp
 import androidx.glance.ExperimentalGlanceApi
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
+import androidx.glance.Image
 import androidx.glance.ImageProvider
 import androidx.glance.LocalSize
+import androidx.glance.layout.ContentScale
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
@@ -210,8 +212,13 @@ private fun HeartbeatWidgetContent(
   ) {
     Row(verticalAlignment = Alignment.Vertical.CenterVertically, modifier = GlanceModifier.fillMaxWidth()) {
       Row(verticalAlignment = Alignment.Vertical.CenterVertically, modifier = GlanceModifier.defaultWeight().clickable(actionStartActivity(openIntent))) {
-        Box(modifier = GlanceModifier.size(8.dp).background(ColorProvider(if (paired) Teal else Subtle))) {}
-        Spacer(modifier = GlanceModifier.width(7.dp))
+        Image(
+          provider = ImageProvider(R.drawable.nearus_widget_logo),
+          contentDescription = "NearUs",
+          contentScale = ContentScale.Fit,
+          modifier = GlanceModifier.size(16.dp)
+        )
+        Spacer(modifier = GlanceModifier.width(6.dp))
         Text("NEARUS", style = TextStyle(color = ColorProvider(Teal), fontWeight = FontWeight.Bold, fontSize = 11.sp))
       }
       Box(
@@ -289,8 +296,13 @@ private fun OrbitWidgetContent(
     horizontalAlignment = Alignment.Horizontal.Start
   ) {
     Row(verticalAlignment = Alignment.Vertical.CenterVertically, modifier = GlanceModifier.fillMaxWidth()) {
-      Box(modifier = GlanceModifier.size(8.dp).background(ColorProvider(if (paired) Teal else Subtle))) {}
-      Spacer(modifier = GlanceModifier.width(7.dp))
+      Image(
+        provider = ImageProvider(R.drawable.nearus_widget_logo),
+        contentDescription = "NearUs",
+        contentScale = ContentScale.Fit,
+        modifier = GlanceModifier.size(16.dp)
+      )
+      Spacer(modifier = GlanceModifier.width(6.dp))
       Text("ORBIT", style = TextStyle(color = ColorProvider(Teal), fontWeight = FontWeight.Bold, fontSize = 11.sp))
       Spacer(modifier = GlanceModifier.defaultWeight())
       Text(if (showDetails) "Live" else "Private", style = TextStyle(color = ColorProvider(Subtle), fontSize = 10.sp))
@@ -357,8 +369,13 @@ private fun LastMetWidgetContent(context: Context, label: String, sub: String, t
     horizontalAlignment = Alignment.Horizontal.Start
   ) {
     Row(verticalAlignment = Alignment.Vertical.CenterVertically) {
-      Box(modifier = GlanceModifier.size(8.dp).background(ColorProvider(if (together) Teal else Subtle))) {}
-      Spacer(modifier = GlanceModifier.width(7.dp))
+      Image(
+        provider = ImageProvider(R.drawable.nearus_widget_logo),
+        contentDescription = "NearUs",
+        contentScale = ContentScale.Fit,
+        modifier = GlanceModifier.size(15.dp)
+      )
+      Spacer(modifier = GlanceModifier.width(6.dp))
       Text("LAST MET", style = TextStyle(color = ColorProvider(if (together) Teal else Muted), fontWeight = FontWeight.Bold, fontSize = 11.sp))
     }
     Spacer(modifier = GlanceModifier.height(8.dp))
