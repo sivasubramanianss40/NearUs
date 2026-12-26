@@ -48,7 +48,6 @@ import { successHaptic, tapHaptic, warningHaptic } from '@/services/haptics';
 import { distanceKm, formatDaysTogether, formatRelativeTime, isLocationStale } from '@/utils/format';
 import { AffectionIcon, FocusInput, ModernButton, ModernRefreshScroll, NavIcon, NearUsLogo, PairingBond, ScalePressable } from '@/components/ui/UiBundle';
 import { Avatar } from '@/components/ui/Avatar';
-import { HomeSnowfallOverlay } from '@/components/ui/MomentSnowfall';
 import { markBootReady } from '@/services/bootState';
 import { colors, fontFamily, radius, spacing } from '@/theme/tokens';
 import { Alert } from '@/services/alert';
@@ -1190,9 +1189,6 @@ export default function HomeScreen() {
           </Pressable>
         </View>
       </ModernRefreshScroll>
-
-      {/* Gentle winter snowfall drifting from top to bottom of Home */}
-      <HomeSnowfallOverlay height={Math.max(height, 780)} />
 
       {/* Minimal non-blocking confirmation toast */}
       {toastText ? (

@@ -140,22 +140,22 @@ function pillTopY(x: number, w: number, baseY: number): number {
   return baseY;
 }
 
-/** Gentle natural multi-sine shape multiplier so drifts pile organically. */
+/** Gentle natural multi-sine shape multiplier with silky tapered zero-thickness shoulders. */
 function shapeWeight(i: number): number {
   const t = i / (SEGMENTS - 1);
-  // Taper softly near rounded pill shoulders
-  const edge = Math.sin(Math.PI * t);
+  // Steep smooth taper to zero at both left/right ends so snow melts into the curved pill rim
+  const edge = Math.pow(Math.sin(Math.PI * t), 1.28);
   const bump =
-    0.72 +
-    0.18 * Math.sin(t * Math.PI * 3.1 + 0.4) +
+    0.76 +
+    0.16 * Math.sin(t * Math.PI * 3.1 + 0.4) +
     0.12 * Math.cos(t * Math.PI * 5.2 - 0.8);
-  return Math.max(0.2, Math.pow(edge, 0.55) * bump);
+  return Math.max(0, Math.min(1, edge * bump));
 }
 
-/** Builds a silky quadratic Bezier contour path hugging the pill top border. */
+/** Builds a silky quadratic Bezier contour path hugging the pill top border with feathered ends. */
 function buildSnowPaths(heights: number[], w: number): { fill: string; crest: string } {
-  const startX = 16;
-  const endX = w - 16;
+  const startX = 18;
+  const endX = w - 18;
   const span = endX - startX;
   const baseLine = SVG_HEIGHT - 6; // aligns dead-on with the pill's top 1px border
 
@@ -164,7 +164,9 @@ function buildSnowPaths(heights: number[], w: number): { fill: string; crest: st
     const t = i / (SEGMENTS - 1);
     const x = startX + t * span;
     const base = pillTopY(x, w, baseLine);
-    const h = Math.max(0, heights[i]) * MAX_SNOW_HEIGHT;
+    // Force exact zero height at outer anchor points for seamless feathered tips
+    const endFade = i === 0 || i === SEGMENTS - 1 ? 0 : i === 1 || i === SEGMENTS - 2 ? 0.42 : 1;
+    const h = Math.max(0, heights[i] * endFade) * MAX_SNOW_HEIGHT;
     pts.push({ x, y: base - h, h });
   }
 
@@ -182,7 +184,7 @@ function buildSnowPaths(heights: number[], w: number): { fill: string; crest: st
   let bottom = '';
   for (let i = pts.length - 1; i >= 0; i--) {
     const x = pts[i].x;
-    const by = pillTopY(x, w, baseLine) + 1.4;
+    const by = pillTopY(x, w, baseLine) + 0.9;
     bottom += ` L ${x.toFixed(1)} ${by.toFixed(1)}`;
   }
 
@@ -270,7 +272,7 @@ export function NavbarSnowCap({ barWidth }: { barWidth: number }) {
     setPuffs((prev) => [...prev.slice(-18), ...spawned]);
   }, []);
 
-  // Gradual realistic snowfall accumulation: adds tiny dustings & gently relaxes neighbors
+  // Gradual realistic snowfall accumulation + angle-of-repose slumping + gravity shedding
   useEffect(() => {
     if (reduced) return;
     let interval: ReturnType<typeof setInterval> | null = null;
@@ -279,22 +281,59 @@ export function NavbarSnowCap({ barWidth }: { barWidth: number }) {
         const cur = heightsRef.current.slice();
         let changed = false;
 
-        // Add subtle snow to 3 random spots each tick (takes ~28-35s to fill lushly)
+        // 1. Add subtle fresh dustings to 3 random spots (takes ~30s to build lushly)
         for (let s = 0; s < 3; s++) {
-          const idx = Math.floor(Math.random() * SEGMENTS);
-          const cap = Math.min(1, shapeWeight(idx) * 1.05);
+          const idx = 1 + Math.floor(Math.random() * (SEGMENTS - 2));
+          const cap = Math.min(1.06, shapeWeight(idx) * 1.12);
           if (cur[idx] < cap) {
-            cur[idx] = Math.min(cap, cur[idx] + 0.042 + Math.random() * 0.025);
+            cur[idx] = Math.min(cap, cur[idx] + 0.04 + Math.random() * 0.025);
             changed = true;
           }
         }
 
-        // Gentle neighbor diffusion so piles stay silky and organic (never spiky)
-        const next = cur.slice();
+        // 2. Angle-of-repose avalanche: steep slopes slump naturally into lower neighbors
+        const slope = cur.slice();
+        const maxSlope = 0.14;
         for (let i = 1; i < SEGMENTS - 1; i++) {
-          const avg = (cur[i - 1] + cur[i] * 2 + cur[i + 1]) / 4;
-          if (Math.abs(avg - cur[i]) > 0.008) {
-            next[i] = cur[i] + (avg - cur[i]) * 0.22;
+          const diffL = cur[i] - cur[i - 1];
+          const diffR = cur[i] - cur[i + 1];
+          if (diffL > maxSlope) {
+            const slide = (diffL - maxSlope) * 0.32;
+            slope[i] -= slide;
+            slope[i - 1] += slide * 0.85;
+            changed = true;
+          }
+          if (diffR > maxSlope) {
+            const slide = (diffR - maxSlope) * 0.32;
+            slope[i] -= slide;
+            slope[i + 1] += slide * 0.85;
+            changed = true;
+          }
+        }
+
+        // 3. Heavy-pile gravity shedding: when a spot gets heavy, small clumps slip off & fall
+        const curW = wRef.current;
+        for (let i = 2; i < SEGMENTS - 2; i++) {
+          if (slope[i] > 0.84 && Math.random() < 0.24) {
+            const shed = 0.08 + Math.random() * 0.06;
+            slope[i] = Math.max(0.25, slope[i] - shed);
+            const t = i / (SEGMENTS - 1);
+            const x = 18 + t * (curW - 36);
+            spawnPuffAt(x, Math.random() < 0.5 ? -0.35 : 0.35);
+            changed = true;
+          }
+        }
+
+        // 4. Keep both ends feathered smoothly to zero
+        slope[0] = 0;
+        slope[SEGMENTS - 1] = 0;
+
+        // 5. Gentle diffusion pass so snow contour stays velvety and rounded
+        const next = slope.slice();
+        for (let i = 1; i < SEGMENTS - 1; i++) {
+          const avg = (slope[i - 1] + slope[i] * 2 + slope[i + 1]) / 4;
+          if (Math.abs(avg - slope[i]) > 0.006) {
+            next[i] = slope[i] + (avg - slope[i]) * 0.24;
             changed = true;
           }
         }
@@ -310,7 +349,7 @@ export function NavbarSnowCap({ barWidth }: { barWidth: number }) {
       clearTimeout(startDelay);
       if (interval) clearInterval(interval);
     };
-  }, [reduced]);
+  }, [reduced, spawnPuffAt]);
 
   const brushAt = useCallback((localX: number, dir: number) => {
     const curW = wRef.current;

@@ -4,7 +4,7 @@ import { Tabs, router, usePathname, type Href } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
 import { NavIcon, type NavIconName } from '@/components/ui/NavIcon';
-import { NavbarSnowCap } from '@/components/ui/MomentSnowfall';
+import { NavbarSnowCap, HomeSnowfallOverlay } from '@/components/ui/MomentSnowfall';
 import { sendHeartbeat } from '@/services/pairing';
 import { readCachedAccount } from '@/services/sessionCache';
 import { successHaptic, tapHaptic } from '@/services/haptics';
@@ -220,6 +220,7 @@ function FloatingTabBar({
 
 export default function TabsLayout() {
   const pathname = usePathname();
+  const { height } = useWindowDimensions();
   const currentIdxRef = useRef(swipeIndexForPath(pathname));
   const keyboardOpenRef = useRef(false);
   const swipedRef = useRef(false);
@@ -308,6 +309,8 @@ export default function TabsLayout() {
         <Tabs.Screen name="settings" options={{ href: null, lazy: true }} />
         <Tabs.Screen name="memories" options={{ href: null, lazy: true }} />
       </Tabs>
+      {/* Slow, calm winter snowfall drifting across every tab section */}
+      <HomeSnowfallOverlay height={Math.max(height, 780)} />
     </View>
   );
 }
