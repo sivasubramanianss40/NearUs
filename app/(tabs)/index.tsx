@@ -48,6 +48,7 @@ import { successHaptic, tapHaptic, warningHaptic } from '@/services/haptics';
 import { distanceKm, formatDaysTogether, formatRelativeTime, isLocationStale } from '@/utils/format';
 import { AffectionIcon, FocusInput, ModernButton, ModernRefreshScroll, NavIcon, NearUsLogo, PairingBond, ScalePressable } from '@/components/ui/UiBundle';
 import { Avatar } from '@/components/ui/Avatar';
+import { HomeSnowfallOverlay, MomentSnowCap } from '@/components/ui/MomentSnowfall';
 import { markBootReady } from '@/services/bootState';
 import { colors, fontFamily, radius, spacing } from '@/theme/tokens';
 import { Alert } from '@/services/alert';
@@ -136,7 +137,7 @@ function OrbProgressRing({ size }: { size: number }) {
 export default function HomeScreen() {
   const { invite } = useLocalSearchParams<{ invite?: string }>();
   const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
 
   const [userId, setUserId] = useState<string | null>(null);
   const [name, setName] = useState('');
@@ -1038,25 +1039,28 @@ export default function HomeScreen() {
             <Text style={styles.unpairedSub}>Tap to create a private code or scan their QR</Text>
           </ScalePressable>
         ) : (
-          <ScalePressable
-            accessibilityRole="button"
-            accessibilityLabel="Send a little moment"
-            onPress={() => {
-              tapHaptic();
-              if (!coupleId) router.push(CONNECT_ROUTE);
-              else setMomentOpen(true);
-            }}
-            style={styles.momentCard}
-          >
-            <View style={styles.momentIcon}>
-              <Ionicons name="heart" size={18} color={colors.accent} />
-            </View>
-            <View style={styles.flex}>
-              <Text style={styles.rowTitle}>A little moment</Text>
-              <Text style={styles.rowSub}>{partnerName ? 'Send a note or gentle love' : 'Pair to start sharing'}</Text>
-            </View>
-            <Ionicons name="chevron-forward" size={18} color={colors.textSubtle} />
-          </ScalePressable>
+          <View style={styles.momentCardWrap}>
+            <MomentSnowCap width={width} />
+            <ScalePressable
+              accessibilityRole="button"
+              accessibilityLabel="Send a little moment"
+              onPress={() => {
+                tapHaptic();
+                if (!coupleId) router.push(CONNECT_ROUTE);
+                else setMomentOpen(true);
+              }}
+              style={styles.momentCard}
+            >
+              <View style={styles.momentIcon}>
+                <Ionicons name="heart" size={18} color={colors.accent} />
+              </View>
+              <View style={styles.flex}>
+                <Text style={styles.rowTitle}>A little moment</Text>
+                <Text style={styles.rowSub}>{partnerName ? 'Send a note or gentle love' : 'Pair to start sharing'}</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={colors.textSubtle} />
+            </ScalePressable>
+          </View>
         )}
 
         {/* 5. 6 Quick Affection Circles */}
@@ -1189,6 +1193,9 @@ export default function HomeScreen() {
           </Pressable>
         </View>
       </ModernRefreshScroll>
+
+      {/* Gentle winter snowfall drifting from top to bottom of Home */}
+      <HomeSnowfallOverlay height={Math.max(height, 780)} />
 
       {/* Minimal non-blocking confirmation toast */}
       {toastText ? (
@@ -1445,6 +1452,10 @@ const styles = StyleSheet.create({
     fontWeight: '500',
   },
 
+  momentCardWrap: {
+    position: 'relative',
+    marginTop: 4,
+  },
   momentCard: {
     flexDirection: 'row',
     alignItems: 'center',
