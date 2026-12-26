@@ -139,7 +139,7 @@ export default function MemoriesScreen() {
     try {
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
-        allowsEditing: false,
+        allowsEditing: true,
         quality: 0.78,
         base64: true,
       });

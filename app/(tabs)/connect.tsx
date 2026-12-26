@@ -272,7 +272,8 @@ export default function ConnectScreen() {
     try {
       res = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
-        allowsEditing: false,
+        allowsEditing: true,
+        aspect: [1, 1],
         quality: 0.78,
         base64: true,
       });

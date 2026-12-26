@@ -544,7 +544,8 @@ export default function HomeScreen() {
     try {
       result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
-        allowsEditing: false,
+        allowsEditing: true,
+        aspect: [1, 1],
         quality: 0.78,
         base64: true,
       });
