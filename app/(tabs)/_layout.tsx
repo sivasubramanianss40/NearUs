@@ -288,10 +288,10 @@ export default function TabsLayout() {
           lazy: false,
           freezeOnBlur: false,
           sceneStyle: { backgroundColor: colors.background },
-          animation: 'shift',
+          animation: 'fade',
           transitionSpec: {
             animation: 'timing',
-            config: { duration: 130, easing: Easing.out(Easing.cubic) },
+            config: { duration: 160, easing: Easing.inOut(Easing.ease) },
           },
         }}
       >

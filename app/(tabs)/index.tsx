@@ -903,13 +903,7 @@ export default function HomeScreen() {
                 <Rect x="0" y="0" width="100%" height="100%" fill="url(#heroBottomFade)" />
               </Svg>
             </Pressable>
-          ) : (
-            <View style={styles.heroEmptyBackdrop} pointerEvents="none">
-              <View style={styles.heroEmptyRing}>
-                <Avatar uri={null} name={partnerName} size={96} accent borderWidth={1} />
-              </View>
-            </View>
-          )}
+          ) : null}
 
           {/* 1. Minimal Brand Header overlaid cleanly at top */}
           <View style={styles.topBar}>
@@ -1365,23 +1359,6 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     position: 'relative',
     backgroundColor: colors.background,
-  },
-  heroEmptyBackdrop: {
-    ...StyleSheet.absoluteFillObject,
-    alignItems: 'flex-end',
-    justifyContent: 'flex-end',
-    paddingRight: 28,
-    paddingBottom: 62,
-    opacity: 0.42,
-  },
-  heroEmptyRing: {
-    width: 112,
-    height: 112,
-    borderRadius: 56,
-    borderWidth: 1,
-    borderColor: 'rgba(45, 212, 191, 0.22)',
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   heroBgImage: {
     ...StyleSheet.absoluteFillObject,
