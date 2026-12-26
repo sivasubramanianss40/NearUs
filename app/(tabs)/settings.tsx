@@ -20,6 +20,11 @@ import {
   sendLocalTestNotification,
   type PushStatus,
 } from '@/services/notifications';
+import {
+  getQuickBarEnabled,
+  hideQuickBarNotification,
+  setQuickBarEnabled,
+} from '@/services/quickBar';
 import { EmergencySetupModal } from '@/components/EmergencySetupModal';
 import { stopBackgroundLocationUpdates } from '@/services/backgroundLocation';
 import {
@@ -94,6 +99,8 @@ export default function SettingsScreen() {
   const [showSosGuide, setShowSosGuide] = useState(false);
   const [pushStatus, setPushStatus] = useState<PushStatus | null>(null);
   const [pushBusy, setPushBusy] = useState(false);
+  const [quickBarOn, setQuickBarOn] = useState(false);
+  const [quickBarBusy, setQuickBarBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -186,6 +193,7 @@ export default function SettingsScreen() {
   useFocusEffect(useCallback(() => {
     let active = true;
     void getWidgetDetailsEnabled().then((value) => { if (active) setWidgetDetails(value); }).catch(() => undefined);
+    void getQuickBarEnabled().then((value) => { if (active) setQuickBarOn(value); }).catch(() => undefined);
     void getPushRegistrationStatus().then((status) => { if (active) setPushStatus(status); }).catch(() => undefined);
     return () => { active = false; };
   }, []));
@@ -241,6 +249,28 @@ export default function SettingsScreen() {
       );
     } finally {
       setPushBusy(false);
+    }
+  }
+
+  async function toggleQuickBar(enabled: boolean) {
+    if (quickBarBusy) return;
+    tapHaptic();
+    const prev = quickBarOn;
+    setQuickBarOn(enabled);
+    setQuickBarBusy(true);
+    try {
+      const res = await setQuickBarEnabled(enabled);
+      if (!res.ok) {
+        setQuickBarOn(prev);
+        Alert.alert('Quick bar unavailable', res.reason ?? 'Could not update the notification bar.');
+      } else {
+        successHaptic();
+      }
+    } catch (error) {
+      setQuickBarOn(prev);
+      Alert.alert('Quick bar error', error instanceof Error ? error.message : 'Please try again.');
+    } finally {
+      setQuickBarBusy(false);
     }
   }
 
@@ -363,6 +393,7 @@ export default function SettingsScreen() {
               await Promise.allSettled([
                 stopBackgroundLocationUpdates(),
                 clearNearUsWidget(),
+                hideQuickBarNotification(),
                 clearLocalDeviceSession(),
                 clearCachedAccount(userId ?? undefined),
               ]);
@@ -497,6 +528,15 @@ export default function SettingsScreen() {
                     <Text style={styles.hint}>Emergency SOS alerts always bypass quiet hours.</Text>
                   </View>
                 ) : null}
+
+                <SettingToggleRow
+                  icon="flash-outline"
+                  title="Always-on notification bar"
+                  detail="Pin Thinking of you, Track & SOS in your notification shade."
+                  value={quickBarOn}
+                  disabled={quickBarBusy}
+                  onValueChange={(value) => void toggleQuickBar(value)}
+                />
 
                 {Platform.OS === 'android' ? (
                   <Pressable

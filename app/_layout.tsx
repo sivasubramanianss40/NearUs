@@ -2,8 +2,9 @@ import { useEffect, useState } from 'react';
 import { AppState, View } from 'react-native';
 import { router, Stack } from 'expo-router';
 import { answerCall, callHref, declineCall } from '@/services/calls';
-import { acknowledgeEmergency } from '@/services/emergency';
-import { NOTIFICATION_ACTIONS, setupNotificationPresentation } from '@/services/notifications';
+import { acknowledgeEmergency, startEmergency } from '@/services/emergency';
+import { dispatchEmergencyNotification, NOTIFICATION_ACTIONS, setupNotificationPresentation } from '@/services/notifications';
+import { showQuickBarNotification, syncQuickBarNotification } from '@/services/quickBar';
 import { sendHeartbeat } from '@/services/pairing';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -25,13 +26,16 @@ Notifications.setNotificationHandler({
   handleNotification: async (notification) => {
     const kind = notification.request.content.data?.kind;
     const isEmergency = kind === 'emergency';
+    const isQuickBar = kind === 'quick_bar';
     return {
       shouldShowAlert: true,
-      shouldPlaySound: true,
+      shouldPlaySound: !isQuickBar,
       shouldSetBadge: isEmergency,
       priority: isEmergency
         ? Notifications.AndroidNotificationPriority.MAX
-        : Notifications.AndroidNotificationPriority.HIGH,
+        : isQuickBar
+          ? Notifications.AndroidNotificationPriority.LOW
+          : Notifications.AndroidNotificationPriority.HIGH,
     };
   },
 });
@@ -81,7 +85,39 @@ async function handleNotificationResponse(response: Notifications.NotificationRe
     return;
   }
 
+  // Always-on quick bar actions
+  if (actionId === NOTIFICATION_ACTIONS.quickThinking) {
+    try {
+      await sendHeartbeat('thinking_of_you');
+      await showQuickBarNotification('Sent · Thinking of you');
+    } catch {
+      await showQuickBarNotification('Could not send — open NearUs to check connection.');
+    }
+    return;
+  }
+  if (actionId === NOTIFICATION_ACTIONS.quickTrack) {
+    void syncQuickBarNotification();
+    router.push('/(tabs)/orbit');
+    return;
+  }
+  if (actionId === NOTIFICATION_ACTIONS.quickSos) {
+    try {
+      const { eventId } = await startEmergency('sos');
+      if (eventId) void dispatchEmergencyNotification(eventId).catch(() => undefined);
+    } catch {
+      // Emergency screen lets the user retry if network failed
+    }
+    void syncQuickBarNotification();
+    router.push('/emergency');
+    return;
+  }
+
   // Default tap routing
+  if (kind === 'quick_bar') {
+    void syncQuickBarNotification();
+    router.push('/(tabs)');
+    return;
+  }
   if (kind === 'emergency') router.push('/emergency');
   else if (kind === 'call' && callId) router.push(callHref(callId));
   else if (kind === 'heartbeat') router.push('/(tabs)');
@@ -104,7 +140,9 @@ export default function RootLayout() {
   }, []);
 
   useEffect(() => {
-    void setupNotificationPresentation().catch(() => undefined);
+    void setupNotificationPresentation()
+      .then(() => syncQuickBarNotification())
+      .catch(() => undefined);
     void Notifications.getLastNotificationResponseAsync()
       .then((response) => {
         if (response) void handleNotificationResponse(response);
@@ -113,7 +151,13 @@ export default function RootLayout() {
     const subscription = Notifications.addNotificationResponseReceivedListener((response: Notifications.NotificationResponse) => {
       void handleNotificationResponse(response);
     });
-    return () => subscription.remove();
+    const appSub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') void syncQuickBarNotification();
+    });
+    return () => {
+      subscription.remove();
+      appSub.remove();
+    };
   }, []);
 
   useEffect(() => {

@@ -14,6 +14,7 @@ export const NOTIFICATION_CHANNELS = {
   heartbeats: 'heartbeats',
   calls: 'calls',
   emergency: 'emergency',
+  quickBar: 'quick_bar',
   default: 'default',
 } as const;
 
@@ -22,6 +23,7 @@ export const NOTIFICATION_CATEGORIES = {
   moment: 'moment',
   call: 'call',
   emergency: 'emergency',
+  quickBar: 'quick_bar',
 } as const;
 
 export const NOTIFICATION_ACTIONS = {
@@ -34,6 +36,9 @@ export const NOTIFICATION_ACTIONS = {
   ackEmergency: 'ack_emergency',
   callPartner: 'call_partner',
   openSos: 'open_sos',
+  quickThinking: 'quick_thinking',
+  quickTrack: 'quick_track',
+  quickSos: 'quick_sos',
 } as const;
 
 let presentationConfigured = false;
@@ -110,6 +115,16 @@ export async function setupNotificationPresentation(): Promise<void> {
         audioAttributes: alarmAudio,
         lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
       }),
+      Notifications.setNotificationChannelAsync(NOTIFICATION_CHANNELS.quickBar, {
+        name: 'Always-on Quick Bar',
+        description: 'Silent pinned shortcut bar for Thinking of you, Track & SOS.',
+        importance: Notifications.AndroidImportance.LOW,
+        sound: null,
+        enableVibrate: false,
+        showBadge: false,
+        enableLights: false,
+        lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+      }),
     ]).catch(() => undefined);
   }
 
@@ -168,6 +183,23 @@ export async function setupNotificationPresentation(): Promise<void> {
       {
         identifier: NOTIFICATION_ACTIONS.openSos,
         buttonTitle: 'Open Alert',
+        options: { opensAppToForeground: true, isDestructive: true },
+      },
+    ]),
+    Notifications.setNotificationCategoryAsync(NOTIFICATION_CATEGORIES.quickBar, [
+      {
+        identifier: NOTIFICATION_ACTIONS.quickThinking,
+        buttonTitle: 'Thinking of you',
+        options: { opensAppToForeground: false },
+      },
+      {
+        identifier: NOTIFICATION_ACTIONS.quickTrack,
+        buttonTitle: 'Track',
+        options: { opensAppToForeground: true },
+      },
+      {
+        identifier: NOTIFICATION_ACTIONS.quickSos,
+        buttonTitle: 'SOS',
         options: { opensAppToForeground: true, isDestructive: true },
       },
     ]),
