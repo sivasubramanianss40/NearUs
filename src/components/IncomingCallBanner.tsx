@@ -5,16 +5,13 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { supabase, uniqueChannelName } from '@/services/supabase';
 import { answerCall, callHref, declineCall, loadIncomingRingingCall, type CallSession } from '@/services/calls';
-import { PulseDot } from '@/components/ui/Motion';
-import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { warningHaptic } from '@/services/haptics';
-import { colors, elevation, motion, radius, spacing, touchTarget } from '@/theme/tokens';
+import { colors, elevation, fontFamily, touchTarget } from '@/theme/tokens';
 
 export function IncomingCallBanner() {
   const insets = useSafeAreaInsets();
   const pathname = usePathname();
-  const reduced = useReducedMotion();
-  const slideY = useRef(new Animated.Value(-120)).current;
+  const slideY = useRef(new Animated.Value(-110)).current;
   const [userId, setUserId] = useState<string | null>(null);
   const [incoming, setIncoming] = useState<CallSession | null>(null);
   const [callerName, setCallerName] = useState('Your partner');
@@ -69,10 +66,9 @@ export function IncomingCallBanner() {
 
   useEffect(() => {
     if (!incoming) return;
-    if (reduced) { slideY.setValue(0); return; }
-    slideY.setValue(-120);
-    Animated.spring(slideY, { toValue: 0, ...motion.spring, useNativeDriver: true }).start();
-  }, [incoming?.id, reduced, slideY]);
+    slideY.setValue(-110);
+    Animated.timing(slideY, { toValue: 0, duration: 220, useNativeDriver: true }).start();
+  }, [incoming?.id, slideY]);
 
   if (!incoming || pathname.startsWith('/call/')) return null;
 
@@ -106,20 +102,17 @@ export function IncomingCallBanner() {
     <Animated.View style={[styles.wrap, { top: Math.max(insets.top + 8, 14), transform: [{ translateY: slideY }] }]} pointerEvents="box-none">
       <View style={styles.card}>
         <View style={styles.iconWrap}>
-          <Ionicons name={incoming.call_type === 'video' ? 'videocam' : 'call'} size={20} color={colors.background} />
+          <Ionicons name={incoming.call_type === 'video' ? 'videocam' : 'call'} size={19} color="#061412" />
         </View>
         <View style={styles.info}>
-          <View style={styles.kickerRow}>
-            <PulseDot color={colors.accent} size={6} />
-            <Text style={styles.kicker}>INCOMING {incoming.call_type.toUpperCase()} CALL</Text>
-          </View>
+          <Text style={styles.kicker}>INCOMING {incoming.call_type.toUpperCase()} CALL</Text>
           <Text style={styles.name} numberOfLines={1}>{callerName}</Text>
         </View>
         <Pressable accessibilityRole="button" accessibilityLabel="Decline call" disabled={busy} onPress={onDecline} style={[styles.actionBtn, styles.decline]}>
-          <Ionicons name="close" size={22} color={colors.dangerText} />
+          <Ionicons name="close" size={20} color="#FFFFFF" />
         </Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel="Answer call" disabled={busy} onPress={onAnswer} style={[styles.actionBtn, styles.accept]}>
-          <Ionicons name="checkmark" size={22} color={colors.background} />
+          <Ionicons name="call" size={19} color="#061412" />
         </Pressable>
       </View>
     </Animated.View>
@@ -131,20 +124,20 @@ const styles = StyleSheet.create({
   card: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing.gap,
-    backgroundColor: 'rgba(14, 26, 24, 0.94)',
-    borderWidth: 1.25,
-    borderColor: colors.accent,
-    borderRadius: radius.xl,
-    padding: spacing.md,
+    gap: 10,
+    backgroundColor: 'rgba(11, 20, 18, 0.97)',
+    borderWidth: 1,
+    borderColor: 'rgba(45, 212, 191, 0.34)',
+    borderRadius: 24,
+    padding: 12,
+    overflow: 'hidden',
     ...elevation.floating,
   },
-  iconWrap: { width: 44, height: 44, borderRadius: 22, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
-  info: { flex: 1 },
-  kickerRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  kicker: { color: colors.accent, fontSize: 10, fontWeight: '800', letterSpacing: 1.1 },
-  name: { color: colors.text, fontSize: 16, fontWeight: '700', marginTop: 1 },
-  actionBtn: { width: touchTarget, height: touchTarget, borderRadius: touchTarget / 2, alignItems: 'center', justifyContent: 'center' },
-  decline: { backgroundColor: colors.dangerSurface, borderWidth: 1, borderColor: colors.dangerBorder },
-  accept: { backgroundColor: colors.lime },
+  iconWrap: { width: 42, height: 42, borderRadius: 21, backgroundColor: colors.accent, alignItems: 'center', justifyContent: 'center' },
+  info: { flex: 1, minWidth: 0 },
+  kicker: { fontFamily: fontFamily.medium, color: colors.accent, fontSize: 10, fontWeight: '600', letterSpacing: 1 },
+  name: { fontFamily: fontFamily.bold, color: colors.text, fontSize: 15.5, fontWeight: '700', marginTop: 1 },
+  actionBtn: { width: touchTarget, height: touchTarget, borderRadius: touchTarget / 2, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
+  decline: { backgroundColor: '#C84444' },
+  accept: { backgroundColor: colors.accent },
 });

@@ -1,15 +1,19 @@
-import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CameraView, useCameraPermissions, useMicrophonePermissions } from 'expo-camera';
 import { Ionicons } from '@expo/vector-icons';
 import { supabase, uniqueChannelName } from '@/services/supabase';
-import { answerCall, declineCall, endCall, loadCall, requestLiveKitToken, type CallSession } from '@/services/calls';
-import { tapHaptic } from '@/services/haptics';
-import { AmbientCanvas, ModernButton, OrbitRadar, Reveal, ScalePressable, StatusPill, SurfaceCard } from '@/components/ui/UiBundle';
-import { colors, radius, spacing, typography } from '@/theme/tokens';
+import { answerCall, declineCall, endCall, loadCall, requestLiveKitToken, startCall, callHref, type CallSession } from '@/services/calls';
+import { getAvatarUrl } from '@/services/profile';
+import { resolveConnectedUser } from '@/services/sessionCache';
+import { successHaptic, tapHaptic } from '@/services/haptics';
+import { ScalePressable } from '@/components/ui/Motion';
+import { colors, fontFamily } from '@/theme/tokens';
 import { Alert } from '@/services/alert';
+
+const RING_TIMEOUT_SEC = 45;
 
 export default function CallScreen() {
   const { id } = useLocalSearchParams<{ id?: string }>();
@@ -21,27 +25,45 @@ export default function CallScreen() {
   const [userId, setUserId] = useState<string | null>(null);
   const [call, setCall] = useState<CallSession | null>(null);
   const [partnerName, setPartnerName] = useState('Your partner');
+  const [partnerPhoto, setPartnerPhoto] = useState<string | null>(null);
   const [micMuted, setMicMuted] = useState(false);
+  const [speakerOn, setSpeakerOn] = useState(true);
   const [cameraOn, setCameraOn] = useState(false);
+  const [cameraFacing, setCameraFacing] = useState<'front' | 'back'>('front');
   const [elapsedSec, setElapsedSec] = useState(0);
-  const [mediaNotice, setMediaNotice] = useState<string | null>(null);
-  const [tokenReady, setTokenReady] = useState(false);
+  const [mediaState, setMediaState] = useState<'idle' | 'ready' | 'pending'>('idle');
+  const [mediaDetail, setMediaDetail] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
 
+  const connectStartedRef = useRef(false);
+  const timeoutFiredRef = useRef(false);
+
   const loadState = useCallback(async () => {
-    if (!supabase || !callId) { setLoading(false); return; }
+    if (!supabase || !callId) {
+      setLoading(false);
+      return;
+    }
     try {
-      const { data: auth } = await supabase.auth.getUser();
-      if (!auth.user) return;
-      setUserId(auth.user.id);
+      const user = await resolveConnectedUser();
+      if (!user) return;
+      setUserId(user.id);
       const session = await loadCall(callId);
       setCall(session);
       if (session) {
         setCameraOn(session.call_type === 'video');
-        const otherId = session.caller_id === auth.user.id ? session.callee_id : session.caller_id;
-        const { data: profile } = await supabase.from('profiles').select('display_name').eq('id', otherId).maybeSingle();
+        setSpeakerOn(session.call_type === 'video');
+        const otherId = session.caller_id === user.id ? session.callee_id : session.caller_id;
+        const { data: profile } = await supabase
+          .from('profiles')
+          .select('display_name,avatar_url')
+          .eq('id', otherId)
+          .maybeSingle();
         if (profile?.display_name) setPartnerName(profile.display_name);
+        if (profile?.avatar_url) {
+          const av = await getAvatarUrl(profile.avatar_url).catch(() => null);
+          if (av) setPartnerPhoto(av);
+        }
       }
     } catch (error) {
       Alert.alert('Could not load call', error instanceof Error ? error.message : 'Please try again.');
@@ -50,48 +72,74 @@ export default function CallScreen() {
     }
   }, [callId]);
 
-  useEffect(() => { void loadState(); }, [loadState]);
+  useEffect(() => {
+    void loadState();
+  }, [loadState]);
 
   useEffect(() => {
     if (!supabase || !callId) return;
     const channel = supabase
       .channel(uniqueChannelName(`call:${callId}`))
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'call_sessions', filter: `id=eq.${callId}` }, (payload) => {
-        setCall(payload.new as CallSession);
-      })
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'call_sessions', filter: `id=eq.${callId}` },
+        (payload) => {
+          setCall(payload.new as CallSession);
+        },
+      )
       .subscribe();
-    return () => { void supabase?.removeChannel(channel); };
+    return () => {
+      void supabase?.removeChannel(channel);
+    };
   }, [callId]);
 
+  // Connect permissions + LiveKit token once when call becomes active (no duplicate re-runs)
   useEffect(() => {
-    if (!call || call.status !== 'active' || tokenReady) return;
+    if (!call || call.status !== 'active' || connectStartedRef.current) return;
+    connectStartedRef.current = true;
     let cancelled = false;
+
     const connect = async () => {
       const mic = micPerm?.granted ? micPerm : await requestMicPerm();
-      if (!mic.granted) setMediaNotice('Microphone permission was denied. Enable it in device settings to speak.');
+      if (!mic.granted && !cancelled) {
+        setMediaState('pending');
+        setMediaDetail('Microphone permission is off. Enable it in Settings to speak.');
+      }
       if (call.call_type === 'video') {
         const cam = cameraPerm?.granted ? cameraPerm : await requestCameraPerm();
-        if (!cam.granted) {
+        if (!cam.granted && !cancelled) {
           setCameraOn(false);
-          setMediaNotice('Camera permission was denied. Video preview is off.');
+          setMediaState('pending');
+          setMediaDetail('Camera permission is off. Video preview is unavailable.');
         }
       }
       try {
         await requestLiveKitToken(call.couple_id, call.id);
         if (!cancelled) {
-          setTokenReady(true);
-          setMediaNotice('Signaling & LiveKit token ready. Install @livekit/react-native in a native build for two-way WebRTC media.');
+          setMediaState('ready');
+          setMediaDetail(
+            'Call signaling & LiveKit room token are ready. Live two-way audio/video activates once @livekit/react-native is linked in a native build.',
+          );
         }
       } catch (error) {
         if (!cancelled) {
-          setMediaNotice(error instanceof Error ? `Signaling connected. Media pending: ${error.message}` : 'LiveKit secrets are not configured on the server yet.');
+          setMediaState('pending');
+          setMediaDetail(
+            error instanceof Error
+              ? `Signaling connected. Live media pending: ${error.message}`
+              : 'LiveKit credentials are not configured on Supabase yet.',
+          );
         }
       }
     };
-    void connect();
-    return () => { cancelled = true; };
-  }, [call, tokenReady, micPerm, cameraPerm, requestMicPerm, requestCameraPerm]);
 
+    void connect();
+    return () => {
+      cancelled = true;
+    };
+  }, [call, micPerm, cameraPerm, requestMicPerm, requestCameraPerm]);
+
+  // Active call timer
   useEffect(() => {
     if (!call || call.status !== 'active' || !call.answered_at) return;
     const start = new Date(call.answered_at).getTime();
@@ -100,6 +148,24 @@ export default function CallScreen() {
     const timer = setInterval(tick, 1000);
     return () => clearInterval(timer);
   }, [call]);
+
+  // Auto-end ringing calls after 45s so they never stay stuck indefinitely
+  useEffect(() => {
+    if (!call || call.status !== 'ringing' || timeoutFiredRef.current) return;
+    const isCaller = userId && call.caller_id === userId;
+    if (!isCaller) return;
+
+    const elapsedMs = Date.now() - new Date(call.started_at).getTime();
+    const remainingMs = Math.max(0, RING_TIMEOUT_SEC * 1000 - elapsedMs);
+    const timer = setTimeout(() => {
+      if (timeoutFiredRef.current) return;
+      timeoutFiredRef.current = true;
+      void endCall(call.id).catch(() => undefined);
+      setCall((prev) => (prev && prev.status === 'ringing' ? { ...prev, status: 'missed' } : prev));
+    }, remainingMs);
+
+    return () => clearTimeout(timer);
+  }, [call, userId]);
 
   const leave = () => {
     if (router.canGoBack()) router.back();
@@ -110,7 +176,14 @@ export default function CallScreen() {
     if (!call || busy) return;
     tapHaptic();
     setBusy(true);
-    try { await endCall(call.id); leave(); } catch { leave(); } finally { setBusy(false); }
+    try {
+      await endCall(call.id);
+      leave();
+    } catch {
+      leave();
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function onAccept() {
@@ -119,154 +192,521 @@ export default function CallScreen() {
     setBusy(true);
     try {
       await answerCall(call.id);
+      successHaptic();
       setCall({ ...call, status: 'active', answered_at: new Date().toISOString() });
     } catch (error) {
       Alert.alert('Could not answer call', error instanceof Error ? error.message : 'Please try again.');
-    } finally { setBusy(false); }
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function onDecline() {
     if (!call || busy) return;
     tapHaptic();
     setBusy(true);
-    try { await declineCall(call.id); leave(); } finally { setBusy(false); }
+    try {
+      await declineCall(call.id);
+      leave();
+    } finally {
+      setBusy(false);
+    }
   }
 
-  const formatTimer = (sec: number) => `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`;
-  const isCallee = call && userId && call.callee_id === userId;
-  const isEnded = call && ['ended', 'declined', 'missed'].includes(call.status);
-  const showLocalPreview = call?.status === 'active' && cameraOn && cameraPerm?.granted;
+  async function onCallAgain() {
+    if (!call || busy) return;
+    tapHaptic();
+    setBusy(true);
+    try {
+      const nextId = await startCall(call.call_type);
+      router.replace(callHref(nextId));
+    } catch (error) {
+      Alert.alert('Could not start call', error instanceof Error ? error.message : 'Please try again.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const formatTimer = (sec: number) =>
+    `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`;
+
+  const isCallee = !!(call && userId && call.callee_id === userId);
+  const isEnded = !!(call && ['ended', 'declined', 'missed'].includes(call.status));
+  const isVideo = call?.call_type === 'video';
+  const showLocalPreview = !!(call?.status === 'active' && isVideo && cameraOn && cameraPerm?.granted);
+
+  const statusLabel = !call
+    ? ''
+    : call.status === 'active'
+      ? formatTimer(elapsedSec)
+      : call.status === 'ringing'
+        ? isCallee
+          ? `Incoming ${call.call_type} call`
+          : 'Ringing…'
+        : call.status === 'declined'
+          ? 'Declined'
+          : call.status === 'missed'
+            ? 'No answer'
+            : 'Call ended';
 
   return (
-    <AmbientCanvas mood="teal">
-    <View style={[styles.root, { paddingTop: Math.max(insets.top + 20, 32), paddingBottom: Math.max(insets.bottom + 24, 34) }]}>
+    <View
+      style={[
+        styles.root,
+        {
+          paddingTop: Math.max(insets.top + 18, 28),
+          paddingBottom: Math.max(insets.bottom + 24, 34),
+        },
+      ]}
+    >
+      {/* Top bar */}
+      <View style={styles.topRow}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Close call screen"
+          onPress={leave}
+          style={styles.topIconBtn}
+        >
+          <Ionicons name="chevron-down" size={20} color={colors.text} />
+        </Pressable>
+        <Text style={styles.callTypeLabel}>
+          {isVideo ? 'VIDEO CALL' : 'VOICE CALL'}
+        </Text>
+        <View style={styles.topSpacer} />
+      </View>
+
+      {/* Local camera preview PiP */}
       {showLocalPreview ? (
-        <View style={[styles.previewCard, { top: Math.max(insets.top + 12, 24) }]}>
-          <CameraView style={StyleSheet.absoluteFill} facing="front" />
-          <View style={styles.previewBadge}>
-            <View style={styles.liveDot} />
-            <Text style={styles.previewBadgeText}>LIVE CAM</Text>
-          </View>
+        <View style={[styles.previewCard, { top: Math.max(insets.top + 68, 80) }]}>
+          <CameraView style={StyleSheet.absoluteFill} facing={cameraFacing} />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Switch camera"
+            onPress={() => {
+              tapHaptic();
+              setCameraFacing((f) => (f === 'front' ? 'back' : 'front'));
+            }}
+            style={styles.flipPipBtn}
+          >
+            <Ionicons name="camera-reverse-outline" size={16} color={colors.text} />
+          </Pressable>
         </View>
       ) : null}
 
       {loading ? (
-        <View style={styles.center}><ActivityIndicator color={colors.accent} size="large" /></View>
+        <View style={styles.center}>
+          <ActivityIndicator color={colors.accent} size="large" />
+        </View>
       ) : !call ? (
         <View style={styles.center}>
-          <SurfaceCard style={styles.emptyCard}>
-            <Text style={styles.title}>Call unavailable</Text>
-            <Text style={styles.subtitle}>This call session could not be found or has expired.</Text>
-            <ModernButton label="Back to NearUs" onPress={leave} />
-          </SurfaceCard>
+          <View style={styles.emptyCard}>
+            <Text style={styles.nameText}>Call unavailable</Text>
+            <Text style={styles.emptySub}>This call session could not be found or has expired.</Text>
+            <ScalePressable
+              accessibilityRole="button"
+              onPress={leave}
+              containerStyle={styles.fullWidth}
+              style={styles.primaryBar}
+            >
+              <Text style={styles.primaryBarText}>Back to NearUs</Text>
+            </ScalePressable>
+          </View>
         </View>
       ) : (
         <>
-          <Reveal delay={0} style={styles.header}>
-            <StatusPill
-              label={`${call.call_type.toUpperCase()} · ${call.status.toUpperCase()}`}
-              tone={call.status === 'active' ? 'lime' : call.status === 'ringing' ? 'accent' : 'neutral'}
-              pulse={call.status === 'ringing' || call.status === 'active'}
-            />
-            <View style={styles.radarWrap}>
-              <OrbitRadar size={168} active={call.status === 'ringing' || call.status === 'active'} />
+          {/* Center calm portrait + status */}
+          <View style={styles.centerStage}>
+            <View style={styles.avatarRing}>
+              {partnerPhoto ? (
+                <Image source={{ uri: partnerPhoto }} style={styles.avatarImg} />
+              ) : (
+                <View style={styles.avatarFallback}>
+                  <Ionicons name="person-outline" size={40} color={colors.textMuted} />
+                </View>
+              )}
             </View>
-            <Text style={styles.title}>{partnerName}</Text>
-            <Text style={styles.timer}>
-              {call.status === 'active'
-                ? formatTimer(elapsedSec)
-                : call.status === 'ringing'
-                  ? isCallee ? 'Incoming call…' : 'Ringing…'
-                  : call.status === 'declined' ? 'Call declined' : call.status === 'missed' ? 'No answer' : 'Call ended'}
+            <Text style={styles.nameText} numberOfLines={1}>{partnerName}</Text>
+            <Text style={[styles.statusText, call.status === 'active' && styles.statusActive]}>
+              {statusLabel}
             </Text>
-            <View style={styles.indicatorRow}>
-              <StatusPill label={micMuted ? 'MIC MUTED' : 'MIC ON'} tone={micMuted ? 'danger' : 'accent'} />
-              {call.call_type === 'video' ? (
-                <StatusPill label={cameraOn ? 'CAM ON' : 'CAM OFF'} tone={cameraOn ? 'accent' : 'neutral'} />
-              ) : null}
-            </View>
-          </Reveal>
 
-          {mediaNotice ? (
-            <SurfaceCard tone="raised" style={styles.notice}>
-              <Text style={styles.noticeText}>{mediaNotice}</Text>
-            </SurfaceCard>
-          ) : null}
+            {call.status === 'active' && mediaState !== 'idle' ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  if (mediaDetail) Alert.alert('Call media status', mediaDetail);
+                }}
+                style={styles.mediaPill}
+              >
+                <View style={[styles.mediaDot, mediaState === 'ready' && styles.mediaDotReady]} />
+                <Text style={styles.mediaPillText}>
+                  {mediaState === 'ready' ? 'Signaling ready · tap for info' : 'Media pending · tap for info'}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
 
-          <View style={styles.controls}>
+          {/* Bottom controls */}
+          <View style={styles.controlsWrap}>
             {isEnded ? (
-              <ModernButton label="Back to NearUs" variant="lime" onPress={leave} style={styles.fullBtn} />
-            ) : call.status === 'ringing' && isCallee ? (
-              <View style={styles.row}>
-                <ScalePressable accessibilityRole="button" accessibilityLabel="Decline call" disabled={busy} onPress={onDecline} style={[styles.circleBtn, styles.hangup]}>
-                  <Ionicons name="close" size={32} color={colors.text} />
-                </ScalePressable>
-                <ScalePressable accessibilityRole="button" accessibilityLabel="Answer call" disabled={busy} onPress={onAccept} style={[styles.circleBtn, styles.answer]}>
-                  <Ionicons name="call" size={30} color={colors.background} />
-                </ScalePressable>
-              </View>
-            ) : (
-              <View style={styles.row}>
+              <View style={styles.endedActions}>
                 <ScalePressable
                   accessibilityRole="button"
-                  accessibilityLabel={micMuted ? 'Unmute microphone' : 'Mute microphone'}
-                  onPress={() => { tapHaptic(); setMicMuted((m) => !m); }}
-                  style={[styles.circleBtn, styles.neutral, micMuted && styles.activeToggle]}
+                  disabled={busy}
+                  onPress={() => void onCallAgain()}
+                  containerStyle={styles.flex}
+                  style={styles.primaryBar}
                 >
-                  <Ionicons name={micMuted ? 'mic-off' : 'mic'} size={26} color={colors.text} />
+                  <Ionicons name={isVideo ? 'videocam' : 'call'} size={17} color="#061412" />
+                  <Text style={styles.primaryBarText}>Call again</Text>
                 </ScalePressable>
-                {call.call_type === 'video' ? (
+                <ScalePressable
+                  accessibilityRole="button"
+                  onPress={leave}
+                  containerStyle={styles.flex}
+                  style={styles.secondaryBar}
+                >
+                  <Text style={styles.secondaryBarText}>Done</Text>
+                </ScalePressable>
+              </View>
+            ) : call.status === 'ringing' && isCallee ? (
+              <View style={styles.actionRow}>
+                <View style={styles.controlCol}>
                   <ScalePressable
                     accessibilityRole="button"
-                    accessibilityLabel={cameraOn ? 'Turn camera off' : 'Turn camera on'}
-                    onPress={async () => {
-                      tapHaptic();
-                      if (!cameraOn && !cameraPerm?.granted) {
-                        const res = await requestCameraPerm();
-                        if (!res.granted) return;
-                      }
-                      setCameraOn((c) => !c);
-                    }}
-                    style={[styles.circleBtn, styles.neutral, !cameraOn && styles.activeToggle]}
+                    accessibilityLabel="Decline call"
+                    disabled={busy}
+                    onPress={() => void onDecline()}
+                    style={[styles.circleBtn, styles.hangupBtn]}
                   >
-                    <Ionicons name={cameraOn ? 'videocam' : 'videocam-off'} size={26} color={colors.text} />
+                    <Ionicons name="close" size={28} color="#FFFFFF" />
                   </ScalePressable>
-                ) : null}
-                <ScalePressable accessibilityRole="button" accessibilityLabel="End call" disabled={busy} onPress={onHangup} style={[styles.circleBtn, styles.hangup]}>
-                  <Ionicons name="call" size={28} color={colors.text} style={{ transform: [{ rotate: '135deg' }] }} />
-                </ScalePressable>
+                  <Text style={styles.controlLabel}>Decline</Text>
+                </View>
+                <View style={styles.controlCol}>
+                  <ScalePressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Answer call"
+                    disabled={busy}
+                    onPress={() => void onAccept()}
+                    style={[styles.circleBtn, styles.answerBtn]}
+                  >
+                    <Ionicons name={isVideo ? 'videocam' : 'call'} size={26} color="#061412" />
+                  </ScalePressable>
+                  <Text style={styles.controlLabel}>Answer</Text>
+                </View>
+              </View>
+            ) : (
+              <View style={styles.activeControls}>
+                <View style={styles.actionRow}>
+                  <View style={styles.controlCol}>
+                    <ScalePressable
+                      accessibilityRole="button"
+                      accessibilityLabel={micMuted ? 'Unmute microphone' : 'Mute microphone'}
+                      onPress={() => {
+                        tapHaptic();
+                        setMicMuted((m) => !m);
+                      }}
+                      style={[styles.circleBtn, styles.neutralBtn, micMuted && styles.toggledBtn]}
+                    >
+                      <Ionicons name={micMuted ? 'mic-off' : 'mic-outline'} size={23} color={micMuted ? '#09100F' : colors.text} />
+                    </ScalePressable>
+                    <Text style={styles.controlLabel}>{micMuted ? 'Muted' : 'Mute'}</Text>
+                  </View>
+
+                  <View style={styles.controlCol}>
+                    <ScalePressable
+                      accessibilityRole="button"
+                      accessibilityLabel={speakerOn ? 'Switch to earpiece' : 'Turn speaker on'}
+                      onPress={() => {
+                        tapHaptic();
+                        setSpeakerOn((s) => !s);
+                      }}
+                      style={[styles.circleBtn, styles.neutralBtn, speakerOn && styles.toggledBtn]}
+                    >
+                      <Ionicons name={speakerOn ? 'volume-high' : 'volume-medium-outline'} size={23} color={speakerOn ? '#09100F' : colors.text} />
+                    </ScalePressable>
+                    <Text style={styles.controlLabel}>Speaker</Text>
+                  </View>
+
+                  {isVideo ? (
+                    <View style={styles.controlCol}>
+                      <ScalePressable
+                        accessibilityRole="button"
+                        accessibilityLabel={cameraOn ? 'Turn camera off' : 'Turn camera on'}
+                        onPress={async () => {
+                          tapHaptic();
+                          if (!cameraOn && !cameraPerm?.granted) {
+                            const res = await requestCameraPerm();
+                            if (!res.granted) return;
+                          }
+                          setCameraOn((c) => !c);
+                        }}
+                        style={[styles.circleBtn, styles.neutralBtn, !cameraOn && styles.toggledBtn]}
+                      >
+                        <Ionicons name={cameraOn ? 'videocam-outline' : 'videocam-off'} size={23} color={!cameraOn ? '#09100F' : colors.text} />
+                      </ScalePressable>
+                      <Text style={styles.controlLabel}>{cameraOn ? 'Camera' : 'Cam off'}</Text>
+                    </View>
+                  ) : null}
+
+                  <View style={styles.controlCol}>
+                    <ScalePressable
+                      accessibilityRole="button"
+                      accessibilityLabel="End call"
+                      disabled={busy}
+                      onPress={() => void onHangup()}
+                      style={[styles.circleBtn, styles.hangupBtn]}
+                    >
+                      <Ionicons name="call" size={24} color="#FFFFFF" style={styles.endIcon} />
+                    </ScalePressable>
+                    <Text style={styles.controlLabel}>End</Text>
+                  </View>
+                </View>
               </View>
             )}
           </View>
         </>
       )}
     </View>
-    </AmbientCanvas>
   );
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: 'transparent', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 24 },
-  center: { flex: 1, width: '100%', alignItems: 'center', justifyContent: 'center' },
-  emptyCard: { width: '100%', maxWidth: 380, alignItems: 'center' },
-  header: { alignItems: 'center', gap: 12, marginTop: 12 },
-  radarWrap: { marginVertical: 10 },
-  title: { color: colors.text, ...typography.display, textAlign: 'center' },
-  subtitle: { color: colors.textMuted, ...typography.bodyMuted, textAlign: 'center' },
-  timer: { color: colors.lime, fontSize: 18, fontWeight: '700' },
-  indicatorRow: { flexDirection: 'row', gap: spacing.gap, marginTop: 4 },
-  previewCard: { width: 132, height: 184, borderRadius: radius.lg, overflow: 'hidden', borderWidth: 1.5, borderColor: colors.accent, position: 'absolute', right: 18, zIndex: 10 },
-  previewBadge: { position: 'absolute', bottom: 8, left: 8, flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: 'rgba(11,18,17,0.85)', paddingHorizontal: 8, paddingVertical: 4, borderRadius: radius.pill },
-  liveDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.danger },
-  previewBadgeText: { color: colors.text, fontSize: 10, fontWeight: '800', letterSpacing: 0.8 },
-  notice: { width: '100%', maxWidth: 380, padding: spacing.md },
-  noticeText: { color: colors.textMuted, ...typography.caption, textAlign: 'center' },
-  controls: { width: '100%', alignItems: 'center', marginBottom: 8 },
-  fullBtn: { width: '100%', maxWidth: 320 },
-  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 22 },
-  circleBtn: { width: 70, height: 70, borderRadius: 35, alignItems: 'center', justifyContent: 'center' },
-  neutral: { backgroundColor: colors.surfaceRaised, borderWidth: 1, borderColor: colors.borderStrong },
-  activeToggle: { backgroundColor: colors.surfaceOverlay, borderColor: colors.textMuted },
-  hangup: { backgroundColor: colors.danger },
-  answer: { backgroundColor: colors.lime },
+  root: {
+    flex: 1,
+    backgroundColor: colors.background,
+    paddingHorizontal: 24,
+    justifyContent: 'space-between',
+  },
+  flex: { flex: 1 },
+  fullWidth: { width: '100%', alignSelf: 'stretch' },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  emptyCard: {
+    width: '100%',
+    maxWidth: 340,
+    backgroundColor: colors.surface,
+    borderRadius: 24,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 24,
+    alignItems: 'center',
+    gap: 12,
+  },
+  emptySub: {
+    fontFamily: fontFamily.regular,
+    color: colors.textMuted,
+    fontSize: 13.5,
+    lineHeight: 19,
+    textAlign: 'center',
+  },
+
+  topRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  topIconBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  callTypeLabel: {
+    fontFamily: fontFamily.medium,
+    color: colors.textSubtle,
+    fontSize: 11.5,
+    fontWeight: '600',
+    letterSpacing: 1.4,
+  },
+  topSpacer: { width: 40 },
+
+  previewCard: {
+    position: 'absolute',
+    right: 20,
+    width: 112,
+    height: 156,
+    borderRadius: 18,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.18)',
+    backgroundColor: colors.surface,
+    zIndex: 10,
+  },
+  flipPipBtn: {
+    position: 'absolute',
+    bottom: 8,
+    right: 8,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: 'rgba(9, 16, 15, 0.72)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  centerStage: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 12,
+  },
+  avatarRing: {
+    width: 116,
+    height: 116,
+    borderRadius: 58,
+    borderWidth: 1.5,
+    borderColor: 'rgba(255, 255, 255, 0.14)',
+    padding: 4,
+    backgroundColor: colors.surface,
+    overflow: 'hidden',
+    marginBottom: 4,
+  },
+  avatarImg: {
+    width: '100%',
+    height: '100%',
+    borderRadius: 54,
+  },
+  avatarFallback: {
+    flex: 1,
+    borderRadius: 54,
+    backgroundColor: 'rgba(255, 255, 255, 0.04)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  nameText: {
+    fontFamily: fontFamily.bold,
+    color: colors.text,
+    fontSize: 28,
+    fontWeight: '700',
+    letterSpacing: -0.5,
+    textAlign: 'center',
+  },
+  statusText: {
+    fontFamily: fontFamily.medium,
+    color: colors.textMuted,
+    fontSize: 15,
+    fontVariant: ['tabular-nums'],
+  },
+  statusActive: {
+    color: colors.accent,
+  },
+  mediaPill: {
+    marginTop: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 13,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  mediaDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: colors.textSubtle,
+  },
+  mediaDotReady: {
+    backgroundColor: colors.accent,
+  },
+  mediaPillText: {
+    fontFamily: fontFamily.regular,
+    color: colors.textMuted,
+    fontSize: 12,
+  },
+
+  controlsWrap: {
+    width: '100%',
+    maxWidth: 380,
+    alignSelf: 'center',
+  },
+  activeControls: {
+    gap: 16,
+  },
+  actionRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-evenly',
+  },
+  controlCol: {
+    alignItems: 'center',
+    gap: 8,
+    minWidth: 68,
+  },
+  circleBtn: {
+    width: 62,
+    height: 62,
+    borderRadius: 31,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  neutralBtn: {
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.12)',
+  },
+  toggledBtn: {
+    backgroundColor: colors.text,
+    borderColor: colors.text,
+  },
+  hangupBtn: {
+    backgroundColor: '#C84444',
+  },
+  answerBtn: {
+    backgroundColor: colors.accent,
+  },
+  endIcon: {
+    transform: [{ rotate: '135deg' }],
+  },
+  controlLabel: {
+    fontFamily: fontFamily.medium,
+    color: colors.textMuted,
+    fontSize: 12,
+  },
+
+  endedActions: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  primaryBar: {
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: colors.accent,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    overflow: 'hidden',
+  },
+  primaryBarText: {
+    fontFamily: fontFamily.medium,
+    color: '#061412',
+    fontSize: 14.5,
+    fontWeight: '600',
+  },
+  secondaryBar: {
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  secondaryBarText: {
+    fontFamily: fontFamily.medium,
+    color: colors.text,
+    fontSize: 14.5,
+    fontWeight: '600',
+  },
 });
