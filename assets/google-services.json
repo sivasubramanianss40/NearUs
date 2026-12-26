@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "525569787699",
+    "project_id": "nearus-d8a60",
+    "storage_bucket": "nearus-d8a60.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:525569787699:android:5758664c248c72ebf9e046",
+        "android_client_info": {
+          "package_name": "app.nearus.mobile"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyD4ed8NQIl0SeuYKgf01Q7Ld0WrxLosj-A"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

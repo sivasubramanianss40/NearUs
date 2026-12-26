@@ -61,6 +61,7 @@
     },
     "android": {
       "package": "app.nearus.mobile",
+      "googleServicesFile": "./assets/google-services.json",
       "backgroundColor": "#09100F",
       "permissions": [
         "ACCESS_COARSE_LOCATION",
