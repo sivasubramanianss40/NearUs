@@ -19,7 +19,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as ImagePicker from 'expo-image-picker';
 import * as Location from 'expo-location';
 import { Ionicons } from '@expo/vector-icons';
-import Svg, { Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
+import Svg, { Circle, Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import { DotMatrixText } from '@/components/ui/DotMatrixText';
 import { supabase, uniqueChannelName } from '@/services/supabase';
 import { registerPushDevice, unregisterPushDevice } from '@/services/notifications';
@@ -84,6 +84,48 @@ function formatOrbitDistance(km: number): string {
   return `${Math.round(km)} km`;
 }
 
+/** Whisper-thin native-driver rotating arc around an affection orb while sending. */
+function OrbProgressRing({ size }: { size: number }) {
+  const spin = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.timing(spin, {
+        toValue: 1,
+        duration: 850,
+        easing: Easing.linear,
+        useNativeDriver: true,
+      }),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [spin]);
+
+  const r = size / 2 - 1;
+  const circ = 2 * Math.PI * r;
+  return (
+    <Animated.View
+      pointerEvents="none"
+      style={[
+        StyleSheet.absoluteFill,
+        { transform: [{ rotate: spin.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] }) }] },
+      ]}
+    >
+      <Svg width={size} height={size}>
+        <Circle
+          cx={size / 2}
+          cy={size / 2}
+          r={r}
+          stroke={colors.accent}
+          strokeWidth={1.8}
+          strokeLinecap="round"
+          strokeDasharray={`${circ * 0.28} ${circ * 0.72}`}
+          fill="none"
+        />
+      </Svg>
+    </Animated.View>
+  );
+}
+
 export default function HomeScreen() {
   const { invite } = useLocalSearchParams<{ invite?: string }>();
   const insets = useSafeAreaInsets();
@@ -112,6 +154,7 @@ export default function HomeScreen() {
   const [offlineSaved, setOfflineSaved] = useState(false);
   const [accountLoaded, setAccountLoaded] = useState(false);
   const [sendingType, setSendingType] = useState<string | null>(null);
+  const [sentType, setSentType] = useState<string | null>(null);
   const [momentOpen, setMomentOpen] = useState(false);
   const [customNote, setCustomNote] = useState('');
   const [sendingNote, setSendingNote] = useState(false);
@@ -120,6 +163,7 @@ export default function HomeScreen() {
   const sosFill = useRef(new Animated.Value(0)).current;
   const sosTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sentTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toastOpacity = useRef(new Animated.Value(0)).current;
   const sosTriggeredRef = useRef(false);
   const locSyncRef = useRef(false);
@@ -310,18 +354,28 @@ export default function HomeScreen() {
     return () => {
       if (sosTimerRef.current) { clearTimeout(sosTimerRef.current); sosTimerRef.current = null; }
       if (toastTimerRef.current) { clearTimeout(toastTimerRef.current); toastTimerRef.current = null; }
+      if (sentTimerRef.current) { clearTimeout(sentTimerRef.current); sentTimerRef.current = null; }
     };
   }, []);
 
-  const showToast = useCallback((text: string) => {
+  const showToast = useCallback((text: string, sticky = false) => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     setToastText(text);
-    Animated.timing(toastOpacity, { toValue: 1, duration: 160, useNativeDriver: true }).start();
-    toastTimerRef.current = setTimeout(() => {
-      Animated.timing(toastOpacity, { toValue: 0, duration: 220, useNativeDriver: true }).start(({ finished }) => {
-        if (finished) setToastText(null);
-      });
-    }, 2200);
+    Animated.timing(toastOpacity, { toValue: 1, duration: 140, useNativeDriver: true }).start();
+    if (!sticky) {
+      toastTimerRef.current = setTimeout(() => {
+        Animated.timing(toastOpacity, { toValue: 0, duration: 220, useNativeDriver: true }).start(({ finished }) => {
+          if (finished) setToastText(null);
+        });
+      }, 2200);
+    }
+  }, [toastOpacity]);
+
+  const hideToast = useCallback(() => {
+    if (toastTimerRef.current) { clearTimeout(toastTimerRef.current); toastTimerRef.current = null; }
+    Animated.timing(toastOpacity, { toValue: 0, duration: 160, useNativeDriver: true }).start(({ finished }) => {
+      if (finished) setToastText(null);
+    });
   }, [toastOpacity]);
 
   useFocusEffect(
@@ -589,14 +643,25 @@ export default function HomeScreen() {
   async function sendQuick(type: HeartbeatType, message?: string) {
     if (!coupleId) { router.push(CONNECT_ROUTE); return; }
     tapHaptic();
-    if (type === 'custom') setSendingNote(true);
-    else setSendingType(type);
+    const shortLabel = type === 'custom'
+      ? 'note'
+      : (QUICK_ORBS.find((q) => q.type === type)?.label.replace('\n', ' ') ?? 'moment');
+    if (type === 'custom') {
+      setSendingNote(true);
+    } else {
+      setSendingType(type);
+      setSentType(null);
+      showToast(`Sending ${shortLabel}…`, true);
+    }
     try {
       const { delivery } = await sendHeartbeat(type, message?.trim());
       successHaptic();
-      const shortLabel = type === 'custom'
-        ? 'note'
-        : (QUICK_ORBS.find((q) => q.type === type)?.label.replace('\n', ' ') ?? 'moment');
+      if (type !== 'custom') {
+        setSendingType(null);
+        setSentType(type);
+        if (sentTimerRef.current) clearTimeout(sentTimerRef.current);
+        sentTimerRef.current = setTimeout(() => setSentType(null), 1150);
+      }
       if (delivery?.suppressed === 'quiet_hours') {
         showToast(`Saved ${shortLabel} · quiet hours`);
       } else if (delivery?.delivery_error) {
@@ -611,6 +676,7 @@ export default function HomeScreen() {
       const updated = await loadRecentHeartbeats(coupleId).catch(() => null);
       if (updated) setHeartbeats(updated);
     } catch (error) {
+      hideToast();
       Alert.alert('Could not send', error instanceof Error ? error.message : 'Please try again.');
     } finally {
       setSendingType(null);
@@ -878,7 +944,9 @@ export default function HomeScreen() {
         {/* 5. 6 Quick Affection Circles */}
         <View style={styles.orbRow}>
           {QUICK_ORBS.map((item) => {
-            const active = sendingType === item.type;
+            const isSending = sendingType === item.type;
+            const isSent = sentType === item.type;
+            const dimmed = sendingType !== null && !isSending;
             return (
               <ScalePressable
                 key={item.type}
@@ -887,19 +955,31 @@ export default function HomeScreen() {
                 disabled={sendingType !== null}
                 onPress={() => void sendQuick(item.type)}
                 containerStyle={styles.orbFlex}
-                style={styles.orbItem}
+                style={[styles.orbItem, dimmed && styles.orbDimmed]}
               >
                 <View
                   style={[
                     styles.orbCircle,
                     { width: orbSize, height: orbSize, borderRadius: orbSize / 2, borderColor: item.ring },
                     item.type === 'thinking_of_you' && styles.orbPrimary,
-                    active && styles.orbSending,
+                    isSending && styles.orbSending,
+                    isSent && styles.orbSent,
                   ]}
                 >
-                  <AffectionIcon type={item.type} size={Math.round(orbSize * 0.48)} color={item.tint} />
+                  {isSending ? <OrbProgressRing size={orbSize} /> : null}
+                  {isSent ? (
+                    <Ionicons name="checkmark" size={Math.round(orbSize * 0.46)} color={colors.accent} />
+                  ) : (
+                    <AffectionIcon
+                      type={item.type}
+                      size={Math.round(orbSize * 0.48)}
+                      color={isSending ? colors.accent : item.tint}
+                    />
+                  )}
                 </View>
-                <Text style={styles.orbLabel} numberOfLines={2}>{item.label}</Text>
+                <Text style={[styles.orbLabel, (isSending || isSent) && styles.orbLabelActive]} numberOfLines={2}>
+                  {isSending ? 'Sending…' : isSent ? 'Sent' : item.label}
+                </Text>
               </ScalePressable>
             );
           })}
@@ -1268,7 +1348,10 @@ const styles = StyleSheet.create({
     backgroundColor: colors.accentSoft,
     borderColor: 'rgba(45, 212, 191, 0.36)',
   },
-  orbSending: { opacity: 0.55 },
+  orbSending: { backgroundColor: 'rgba(45, 212, 191, 0.14)', borderColor: 'rgba(45, 212, 191, 0.18)', transform: [{ scale: 0.94 }] },
+  orbSent: { backgroundColor: 'rgba(45, 212, 191, 0.18)', borderColor: 'rgba(45, 212, 191, 0.65)' },
+  orbDimmed: { opacity: 0.48 },
+  orbLabelActive: { color: colors.accent },
   orbLabel: {
     fontFamily: fontFamily.regular,
     color: colors.textMuted,

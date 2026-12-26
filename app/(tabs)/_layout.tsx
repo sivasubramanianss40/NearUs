@@ -24,15 +24,16 @@ const TAB_META: Record<string, TabMeta> = {
 
 const VISIBLE_ORDER = ['index', 'orbit', 'heart-action', 'connect', 'live'] as const;
 
-function CenterHeartButton({ onNotify }: { onNotify: (msg: string) => void }) {
+function CenterHeartButton({ onNotify }: { onNotify: (msg: string, sticky?: boolean) => void }) {
   const scale = useRef(new Animated.Value(1)).current;
+  const opacity = useRef(new Animated.Value(1)).current;
   const busyRef = useRef(false);
 
   const onPress = async () => {
     if (busyRef.current) return;
     tapHaptic();
     Animated.sequence([
-      Animated.timing(scale, { toValue: 0.88, duration: 80, useNativeDriver: true }),
+      Animated.timing(scale, { toValue: 0.84, duration: 80, useNativeDriver: true }),
       Animated.spring(scale, { toValue: 1, damping: 15, stiffness: 280, useNativeDriver: true }),
     ]).start();
 
@@ -42,19 +43,30 @@ function CenterHeartButton({ onNotify }: { onNotify: (msg: string) => void }) {
       return;
     }
     busyRef.current = true;
+    const pulse = Animated.loop(
+      Animated.sequence([
+        Animated.timing(opacity, { toValue: 0.45, duration: 380, useNativeDriver: true }),
+        Animated.timing(opacity, { toValue: 1, duration: 380, useNativeDriver: true }),
+      ]),
+    );
+    pulse.start();
+    onNotify('Sending…', true);
     try {
       await sendHeartbeat('thinking_of_you');
       successHaptic();
       onNotify(`Sent to ${cached.partnerName?.trim().split(' ')[0] ?? 'your partner'}`);
     } catch (error) {
+      onNotify('');
       Alert.alert('Could not send', error instanceof Error ? error.message : 'Please try again.');
     } finally {
+      pulse.stop();
+      opacity.setValue(1);
       busyRef.current = false;
     }
   };
 
   return (
-    <Animated.View style={[styles.centerSlot, { transform: [{ scale }] }]}>
+    <Animated.View style={[styles.centerSlot, { opacity, transform: [{ scale }] }]}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel="Send thinking of you"
@@ -86,15 +98,23 @@ function FloatingTabBar({ state, navigation }: BottomTabBarProps) {
     };
   }, []);
 
-  const showToast = (message: string) => {
-    if (toastTimer.current) clearTimeout(toastTimer.current);
-    setToast(message);
-    Animated.timing(toastOpacity, { toValue: 1, duration: 150, useNativeDriver: true }).start();
-    toastTimer.current = setTimeout(() => {
-      Animated.timing(toastOpacity, { toValue: 0, duration: 200, useNativeDriver: true }).start(({ finished }) => {
+  const showToast = (message: string, sticky = false) => {
+    if (toastTimer.current) { clearTimeout(toastTimer.current); toastTimer.current = null; }
+    if (!message) {
+      Animated.timing(toastOpacity, { toValue: 0, duration: 150, useNativeDriver: true }).start(({ finished }) => {
         if (finished) setToast(null);
       });
-    }, 1800);
+      return;
+    }
+    setToast(message);
+    Animated.timing(toastOpacity, { toValue: 1, duration: 140, useNativeDriver: true }).start();
+    if (!sticky) {
+      toastTimer.current = setTimeout(() => {
+        Animated.timing(toastOpacity, { toValue: 0, duration: 200, useNativeDriver: true }).start(({ finished }) => {
+          if (finished) setToast(null);
+        });
+      }, 1800);
+    }
   };
 
   if (keyboardOpen) return null;
