@@ -336,8 +336,8 @@ export default function TabsLayout() {
         <Tabs.Screen name="settings" options={{ href: null, lazy: true }} />
         <Tabs.Screen name="memories" options={{ href: null, lazy: true }} />
       </Tabs>
-      {/* Slow, calm winter snowfall drifting across every tab section */}
-      <HomeSnowfallOverlay height={Math.max(height, 780)} width={width} windEvent={windEvent} />
+      {/* Slow, calm winter snowfall drifting across every tab section and behind the translucent navbar */}
+      <HomeSnowfallOverlay height={Math.max(height + 40, 860)} width={width} windEvent={windEvent} />
     </View>
   );
 }
@@ -390,7 +390,7 @@ const styles = StyleSheet.create({
     maxWidth: 420,
     height: 62,
     borderRadius: 31,
-    backgroundColor: 'rgba(10, 18, 17, 0.97)',
+    backgroundColor: 'rgba(10, 18, 17, 0.78)',
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.09)',
     flexDirection: 'row',

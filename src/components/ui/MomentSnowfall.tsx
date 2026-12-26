@@ -158,8 +158,8 @@ function SingleFlake({
     outputRange: [0, spec.driftX, -spec.driftX * 0.3, -spec.driftX, spec.driftX * 0.4],
   });
   const opacity = prog.interpolate({
-    inputRange: [0, 0.1, 0.85, 1],
-    outputRange: [0, spec.opacity, spec.opacity * 0.8, 0],
+    inputRange: [0, 0.08, 0.94, 1],
+    outputRange: [0, spec.opacity, spec.opacity * 0.85, 0],
   });
 
   return (
@@ -569,6 +569,7 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFillObject,
     overflow: 'hidden',
     zIndex: 4,
+    elevation: 4,
   },
   navCapAnchor: {
     // baseLine is at SVG_HEIGHT - 6 (y = 18), so top = -18 places the snow bottom
@@ -578,6 +579,7 @@ const styles = StyleSheet.create({
     height: SVG_HEIGHT,
     alignSelf: 'center',
     zIndex: 20,
+    elevation: 16,
   },
   svgWrap: {
     width: '100%',
