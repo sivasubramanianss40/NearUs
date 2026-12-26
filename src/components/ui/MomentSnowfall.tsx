@@ -23,23 +23,34 @@ type FlakeSpec = {
   tint: string;
 };
 
-// Slow, serene winter snowfall (11.6s–18.4s fall durations) in 3 depth layers
+// Slow, serene winter snowfall (11.6s–18.8s fall durations) in 3 depth layers
 const FALLING_FLAKES: FlakeSpec[] = [
-  { id: 0, leftPct: 5, size: 2.8, opacity: 0.62, duration: 13800, delay: 0, driftX: 18, tint: '#F4FBFA' },
-  { id: 1, leftPct: 12, size: 1.9, opacity: 0.40, duration: 17600, delay: 1800, driftX: -14, tint: '#DCEEEA' },
-  { id: 2, leftPct: 20, size: 3.6, opacity: 0.68, duration: 12200, delay: 600, driftX: 22, tint: '#FFFFFF' },
-  { id: 3, leftPct: 28, size: 2.2, opacity: 0.46, duration: 16200, delay: 3200, driftX: -16, tint: '#E6F5F2' },
-  { id: 4, leftPct: 36, size: 3.0, opacity: 0.60, duration: 14400, delay: 1400, driftX: 16, tint: '#FFFFFF' },
-  { id: 5, leftPct: 44, size: 1.8, opacity: 0.36, duration: 18400, delay: 4200, driftX: -12, tint: '#D5EBE6' },
-  { id: 6, leftPct: 52, size: 3.4, opacity: 0.66, duration: 12800, delay: 2400, driftX: 20, tint: '#F7FCFB' },
-  { id: 7, leftPct: 60, size: 2.3, opacity: 0.48, duration: 15800, delay: 900, driftX: -18, tint: '#E8F6F3' },
-  { id: 8, leftPct: 68, size: 2.9, opacity: 0.58, duration: 13600, delay: 3600, driftX: 14, tint: '#FFFFFF' },
-  { id: 9, leftPct: 76, size: 2.0, opacity: 0.42, duration: 17200, delay: 400, driftX: -16, tint: '#D9EFEA' },
-  { id: 10, leftPct: 84, size: 3.2, opacity: 0.64, duration: 12600, delay: 2800, driftX: 16, tint: '#F2FAF8' },
-  { id: 11, leftPct: 91, size: 2.5, opacity: 0.50, duration: 15200, delay: 5100, driftX: -14, tint: '#FFFFFF' },
-  { id: 12, leftPct: 16, size: 3.8, opacity: 0.62, duration: 11600, delay: 6400, driftX: 24, tint: '#FFFFFF' },
-  { id: 13, leftPct: 48, size: 2.1, opacity: 0.44, duration: 16800, delay: 5800, driftX: -14, tint: '#E2F3EF' },
-  { id: 14, leftPct: 79, size: 2.7, opacity: 0.54, duration: 14200, delay: 7200, driftX: 12, tint: '#F4FBFA' },
+  { id: 0, leftPct: 4, size: 2.8, opacity: 0.62, duration: 13800, delay: 0, driftX: 18, tint: '#F4FBFA' },
+  { id: 1, leftPct: 10, size: 1.9, opacity: 0.42, duration: 17600, delay: 1800, driftX: -14, tint: '#DCEEEA' },
+  { id: 2, leftPct: 16, size: 3.6, opacity: 0.68, duration: 12200, delay: 600, driftX: 22, tint: '#FFFFFF' },
+  { id: 3, leftPct: 22, size: 2.2, opacity: 0.48, duration: 16200, delay: 3200, driftX: -16, tint: '#E6F5F2' },
+  { id: 4, leftPct: 28, size: 3.0, opacity: 0.60, duration: 14400, delay: 1400, driftX: 16, tint: '#FFFFFF' },
+  { id: 5, leftPct: 34, size: 1.8, opacity: 0.38, duration: 18400, delay: 4200, driftX: -12, tint: '#D5EBE6' },
+  { id: 6, leftPct: 40, size: 3.4, opacity: 0.66, duration: 12800, delay: 2400, driftX: 20, tint: '#F7FCFB' },
+  { id: 7, leftPct: 46, size: 2.3, opacity: 0.48, duration: 15800, delay: 900, driftX: -18, tint: '#E8F6F3' },
+  { id: 8, leftPct: 52, size: 2.9, opacity: 0.58, duration: 13600, delay: 3600, driftX: 14, tint: '#FFFFFF' },
+  { id: 9, leftPct: 58, size: 2.0, opacity: 0.42, duration: 17200, delay: 400, driftX: -16, tint: '#D9EFEA' },
+  { id: 10, leftPct: 64, size: 3.2, opacity: 0.64, duration: 12600, delay: 2800, driftX: 16, tint: '#F2FAF8' },
+  { id: 11, leftPct: 70, size: 2.5, opacity: 0.50, duration: 15200, delay: 5100, driftX: -14, tint: '#FFFFFF' },
+  { id: 12, leftPct: 76, size: 3.8, opacity: 0.62, duration: 11600, delay: 6400, driftX: 24, tint: '#FFFFFF' },
+  { id: 13, leftPct: 82, size: 2.1, opacity: 0.44, duration: 16800, delay: 5800, driftX: -14, tint: '#E2F3EF' },
+  { id: 14, leftPct: 88, size: 2.7, opacity: 0.54, duration: 14200, delay: 7200, driftX: 12, tint: '#F4FBFA' },
+  { id: 15, leftPct: 94, size: 2.2, opacity: 0.46, duration: 16600, delay: 2100, driftX: -15, tint: '#FFFFFF' },
+  { id: 16, leftPct: 7, size: 3.2, opacity: 0.58, duration: 13200, delay: 4900, driftX: 19, tint: '#FFFFFF' },
+  { id: 17, leftPct: 19, size: 2.4, opacity: 0.46, duration: 15600, delay: 8100, driftX: -13, tint: '#E6F5F2' },
+  { id: 18, leftPct: 31, size: 3.5, opacity: 0.64, duration: 12400, delay: 6800, driftX: 21, tint: '#F7FCFB' },
+  { id: 19, leftPct: 43, size: 2.0, opacity: 0.40, duration: 18000, delay: 9400, driftX: -11, tint: '#DCEEEA' },
+  { id: 20, leftPct: 55, size: 3.1, opacity: 0.56, duration: 14000, delay: 7600, driftX: 15, tint: '#FFFFFF' },
+  { id: 21, leftPct: 67, size: 2.6, opacity: 0.52, duration: 14800, delay: 8900, driftX: -17, tint: '#F2FAF8' },
+  { id: 22, leftPct: 79, size: 3.3, opacity: 0.60, duration: 13000, delay: 5400, driftX: 18, tint: '#FFFFFF' },
+  { id: 23, leftPct: 91, size: 2.1, opacity: 0.44, duration: 17400, delay: 10200, driftX: -14, tint: '#E2F3EF' },
+  { id: 24, leftPct: 25, size: 2.8, opacity: 0.54, duration: 14600, delay: 9800, driftX: 16, tint: '#F4FBFA' },
+  { id: 25, leftPct: 73, size: 2.9, opacity: 0.56, duration: 13400, delay: 10800, driftX: -16, tint: '#FFFFFF' },
 ];
 
 function SingleFlake({
