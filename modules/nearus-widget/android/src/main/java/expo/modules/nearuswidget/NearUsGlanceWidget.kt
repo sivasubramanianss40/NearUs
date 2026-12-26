@@ -40,15 +40,15 @@ import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 
-// Unified obsidian + NearUs teal widget palette
+// Unified obsidian + NearUs teal widget palette (high-contrast for outdoor/low-brightness readability)
 private val Obsidian = Color(0xFF09100F)
 private val Surface = Color(0xFF0C1514)
-private val Teal = Color(0xFF2DD4BF)
-private val DangerText = Color(0xFFF5A3A3)
-private val DangerDot = Color(0xFFD94A4A)
-private val Muted = Color(0xFF9DB0AA)
-private val Subtle = Color(0xFF778C86)
-private val White = Color(0xFFF3F7F6)
+private val Teal = Color(0xFF3FE0CC)
+private val DangerText = Color(0xFFFFB8B8)
+private val DangerDot = Color(0xFFEF4444)
+private val Muted = Color(0xFFC5D6D1)
+private val Subtle = Color(0xFFA3B8B2)
+private val White = Color(0xFFFFFFFF)
 
 // 1. Primary NearUs Heartbeat Widget
 class NearUsGlanceWidget : GlanceAppWidget() {
@@ -227,19 +227,19 @@ private fun HeartbeatWidgetContent(
           .clickable(actionStartActivity(sosIntent)),
         contentAlignment = Alignment.Center
       ) {
-        Text("SOS", style = TextStyle(color = ColorProvider(DangerText), fontWeight = FontWeight.Bold, fontSize = 10.sp))
+        Text("SOS", style = TextStyle(color = ColorProvider(DangerText), fontWeight = FontWeight.Bold, fontSize = 11.sp))
       }
     }
 
     Spacer(modifier = GlanceModifier.height(if (compact) 4.dp else 7.dp))
     Text(
       if (paired) partnerName else "Pair when ready",
-      style = TextStyle(color = ColorProvider(White), fontWeight = FontWeight.Bold, fontSize = if (compact) 15.sp else 18.sp),
+      style = TextStyle(color = ColorProvider(White), fontWeight = FontWeight.Bold, fontSize = if (compact) 16.sp else 20.sp),
       maxLines = 1
     )
     if (!compact) {
       Spacer(modifier = GlanceModifier.height(2.dp))
-      Text(lastTouch, style = TextStyle(color = ColorProvider(Muted), fontSize = 12.sp), maxLines = 1)
+      Text(lastTouch, style = TextStyle(color = ColorProvider(Muted), fontWeight = FontWeight.Medium, fontSize = 13.sp), maxLines = 1)
       Spacer(modifier = GlanceModifier.defaultWeight())
     } else {
       Spacer(modifier = GlanceModifier.height(6.dp))
@@ -247,33 +247,33 @@ private fun HeartbeatWidgetContent(
 
     Row(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.Vertical.CenterVertically) {
       Box(
-        modifier = GlanceModifier.defaultWeight().height(if (compact) 34.dp else 38.dp)
+        modifier = GlanceModifier.defaultWeight().height(if (compact) 36.dp else 40.dp)
           .background(imageProvider = ImageProvider(R.drawable.nearus_widget_primary))
           .clickable(actionStartActivity(if (paired) thinkingIntent else openIntent)),
         contentAlignment = Alignment.Center
       ) {
         Text(
           if (paired) "Thinking of you" else "Open NearUs",
-          style = TextStyle(color = ColorProvider(Teal), fontWeight = FontWeight.Bold, fontSize = 12.sp),
+          style = TextStyle(color = ColorProvider(Teal), fontWeight = FontWeight.Bold, fontSize = 12.5.sp),
           maxLines = 1
         )
       }
       if (!compact && paired) {
         Spacer(modifier = GlanceModifier.width(8.dp))
         Box(
-          modifier = GlanceModifier.defaultWeight().height(38.dp)
+          modifier = GlanceModifier.defaultWeight().height(40.dp)
             .background(imageProvider = ImageProvider(R.drawable.nearus_widget_secondary))
             .clickable(actionStartActivity(hugIntent)),
           contentAlignment = Alignment.Center
         ) {
-          Text("Send a hug", style = TextStyle(color = ColorProvider(White), fontWeight = FontWeight.Medium, fontSize = 12.sp), maxLines = 1)
+          Text("Send a hug", style = TextStyle(color = ColorProvider(White), fontWeight = FontWeight.Bold, fontSize = 12.5.sp), maxLines = 1)
         }
       }
     }
     if (!compact) {
       Spacer(modifier = GlanceModifier.height(4.dp))
-      Box(modifier = GlanceModifier.fillMaxWidth().height(16.dp).clickable(actionStartActivity(openIntent)), contentAlignment = Alignment.Center) {
-        Text(if (showDetails) "Open NearUs" else "Private preview", style = TextStyle(color = ColorProvider(Subtle), fontSize = 10.sp), maxLines = 1)
+      Box(modifier = GlanceModifier.fillMaxWidth().height(18.dp).clickable(actionStartActivity(openIntent)), contentAlignment = Alignment.Center) {
+        Text(if (showDetails) "Open NearUs" else "Private preview", style = TextStyle(color = ColorProvider(Subtle), fontWeight = FontWeight.Medium, fontSize = 11.sp), maxLines = 1)
       }
     }
   }
@@ -305,14 +305,14 @@ private fun OrbitWidgetContent(
       Spacer(modifier = GlanceModifier.width(6.dp))
       Text("ORBIT", style = TextStyle(color = ColorProvider(Teal), fontWeight = FontWeight.Bold, fontSize = 11.sp))
       Spacer(modifier = GlanceModifier.defaultWeight())
-      Text(if (showDetails) "Live" else "Private", style = TextStyle(color = ColorProvider(Subtle), fontSize = 10.sp))
+      Text(if (showDetails) "Live" else "Private", style = TextStyle(color = ColorProvider(Subtle), fontWeight = FontWeight.Medium, fontSize = 11.sp))
     }
     Spacer(modifier = GlanceModifier.height(7.dp))
-    Text(distance, style = TextStyle(color = ColorProvider(White), fontWeight = FontWeight.Bold, fontSize = 19.sp), maxLines = 1)
+    Text(distance, style = TextStyle(color = ColorProvider(White), fontWeight = FontWeight.Bold, fontSize = 21.sp), maxLines = 1)
     Spacer(modifier = GlanceModifier.height(2.dp))
-    Text(updated, style = TextStyle(color = ColorProvider(Muted), fontSize = 11.sp), maxLines = 1)
+    Text(updated, style = TextStyle(color = ColorProvider(Muted), fontWeight = FontWeight.Medium, fontSize = 12.sp), maxLines = 1)
     Spacer(modifier = GlanceModifier.height(4.dp))
-    Text(together, style = TextStyle(color = ColorProvider(Teal), fontWeight = FontWeight.Medium, fontSize = 11.sp), maxLines = 1)
+    Text(together, style = TextStyle(color = ColorProvider(Teal), fontWeight = FontWeight.Bold, fontSize = 12.sp), maxLines = 1)
   }
 }
 
@@ -334,26 +334,26 @@ private fun EmergencyWidgetContent(context: Context, status: String) {
       Text("SAFETY", style = TextStyle(color = ColorProvider(DangerText), fontWeight = FontWeight.Bold, fontSize = 11.sp))
     }
     Spacer(modifier = GlanceModifier.height(5.dp))
-    Text("Emergency SOS", style = TextStyle(color = ColorProvider(White), fontWeight = FontWeight.Bold, fontSize = 16.sp), maxLines = 1)
-    Text(status, style = TextStyle(color = ColorProvider(Muted), fontSize = 11.sp), maxLines = 1)
+    Text("Emergency SOS", style = TextStyle(color = ColorProvider(White), fontWeight = FontWeight.Bold, fontSize = 17.sp), maxLines = 1)
+    Text(status, style = TextStyle(color = ColorProvider(Muted), fontWeight = FontWeight.Medium, fontSize = 12.sp), maxLines = 1)
     Spacer(modifier = GlanceModifier.defaultWeight())
     Row(modifier = GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.Vertical.CenterVertically) {
       Box(
-        modifier = GlanceModifier.defaultWeight().height(36.dp)
+        modifier = GlanceModifier.defaultWeight().height(38.dp)
           .background(imageProvider = ImageProvider(R.drawable.nearus_widget_danger))
           .clickable(actionStartActivity(sosIntent)),
         contentAlignment = Alignment.Center
       ) {
-        Text("Open SOS", style = TextStyle(color = ColorProvider(DangerText), fontWeight = FontWeight.Bold, fontSize = 12.sp), maxLines = 1)
+        Text("Open SOS", style = TextStyle(color = ColorProvider(DangerText), fontWeight = FontWeight.Bold, fontSize = 12.5.sp), maxLines = 1)
       }
       Spacer(modifier = GlanceModifier.width(8.dp))
       Box(
-        modifier = GlanceModifier.width(76.dp).height(36.dp)
+        modifier = GlanceModifier.width(80.dp).height(38.dp)
           .background(imageProvider = ImageProvider(R.drawable.nearus_widget_secondary))
           .clickable(actionStartActivity(call112Intent)),
         contentAlignment = Alignment.Center
       ) {
-        Text("Call 112", style = TextStyle(color = ColorProvider(White), fontWeight = FontWeight.Medium, fontSize = 12.sp), maxLines = 1)
+        Text("Call 112", style = TextStyle(color = ColorProvider(White), fontWeight = FontWeight.Bold, fontSize = 12.5.sp), maxLines = 1)
       }
     }
   }
@@ -379,9 +379,9 @@ private fun LastMetWidgetContent(context: Context, label: String, sub: String, t
       Text("LAST MET", style = TextStyle(color = ColorProvider(if (together) Teal else Muted), fontWeight = FontWeight.Bold, fontSize = 11.sp))
     }
     Spacer(modifier = GlanceModifier.height(8.dp))
-    Text(label, style = TextStyle(color = ColorProvider(if (together) Teal else White), fontWeight = FontWeight.Bold, fontSize = 20.sp), maxLines = 1)
+    Text(label, style = TextStyle(color = ColorProvider(if (together) Teal else White), fontWeight = FontWeight.Bold, fontSize = 22.sp), maxLines = 1)
     Spacer(modifier = GlanceModifier.height(3.dp))
-    Text(sub, style = TextStyle(color = ColorProvider(Muted), fontSize = 11.sp), maxLines = 1)
+    Text(sub, style = TextStyle(color = ColorProvider(Muted), fontWeight = FontWeight.Medium, fontSize = 12.sp), maxLines = 1)
   }
 }
 
@@ -405,7 +405,7 @@ private fun QuickWidgetContent(context: Context, paired: Boolean) {
           .clickable(actionStartActivity(if (paired) thinkingIntent else openIntent)),
         contentAlignment = Alignment.Center
       ) {
-        Text("Thinking", style = TextStyle(color = ColorProvider(Teal), fontWeight = FontWeight.Bold, fontSize = 12.sp), maxLines = 1)
+        Text("Thinking", style = TextStyle(color = ColorProvider(Teal), fontWeight = FontWeight.Bold, fontSize = 13.sp), maxLines = 1)
       }
       Spacer(modifier = GlanceModifier.width(8.dp))
       Box(
@@ -414,7 +414,7 @@ private fun QuickWidgetContent(context: Context, paired: Boolean) {
           .clickable(actionStartActivity(if (paired) missIntent else openIntent)),
         contentAlignment = Alignment.Center
       ) {
-        Text("Miss you", style = TextStyle(color = ColorProvider(White), fontWeight = FontWeight.Medium, fontSize = 12.sp), maxLines = 1)
+        Text("Miss you", style = TextStyle(color = ColorProvider(White), fontWeight = FontWeight.Bold, fontSize = 13.sp), maxLines = 1)
       }
     }
     Spacer(modifier = GlanceModifier.height(8.dp))
@@ -425,7 +425,7 @@ private fun QuickWidgetContent(context: Context, paired: Boolean) {
           .clickable(actionStartActivity(orbitIntent)),
         contentAlignment = Alignment.Center
       ) {
-        Text("Orbit", style = TextStyle(color = ColorProvider(White), fontWeight = FontWeight.Medium, fontSize = 12.sp), maxLines = 1)
+        Text("Orbit", style = TextStyle(color = ColorProvider(White), fontWeight = FontWeight.Bold, fontSize = 13.sp), maxLines = 1)
       }
       Spacer(modifier = GlanceModifier.width(8.dp))
       Box(
@@ -434,7 +434,7 @@ private fun QuickWidgetContent(context: Context, paired: Boolean) {
           .clickable(actionStartActivity(sosIntent)),
         contentAlignment = Alignment.Center
       ) {
-        Text("SOS", style = TextStyle(color = ColorProvider(DangerText), fontWeight = FontWeight.Bold, fontSize = 12.sp), maxLines = 1)
+        Text("SOS", style = TextStyle(color = ColorProvider(DangerText), fontWeight = FontWeight.Bold, fontSize = 13.sp), maxLines = 1)
       }
     }
   }
