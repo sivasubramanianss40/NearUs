@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Animated, Keyboard, PanResponder, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Animated, Easing, Keyboard, PanResponder, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Tabs, router, usePathname, type Href } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
@@ -213,6 +213,7 @@ export default function TabsLayout() {
   const pathname = usePathname();
   const currentIdxRef = useRef(swipeIndexForPath(pathname));
   const keyboardOpenRef = useRef(false);
+  const swipeAnimatingRef = useRef(false);
   const swipeX = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
@@ -234,54 +235,81 @@ export default function TabsLayout() {
     () =>
       PanResponder.create({
         onMoveShouldSetPanResponder: (evt, gesture) => {
-          if (keyboardOpenRef.current) return false;
+          if (keyboardOpenRef.current || swipeAnimatingRef.current) return false;
           if (evt.nativeEvent.touches.length !== 1) return false;
           const idx = currentIdxRef.current;
           if (idx < 0) return false;
+          // Easy, natural horizontal grab that still respects vertical scrolling.
           return (
-            Math.abs(gesture.dx) > 22 &&
-            Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.8
+            Math.abs(gesture.dx) > 12 &&
+            Math.abs(gesture.dx) > Math.abs(gesture.dy) * 1.25
           );
         },
+        onPanResponderTerminationRequest: () => false,
         onPanResponderMove: (_, gesture) => {
           const idx = currentIdxRef.current;
           const goingRight = gesture.dx > 0;
           const atEdge =
             (goingRight && idx <= 0) || (!goingRight && idx >= SWIPE_TABS.length - 1);
-          const factor = atEdge ? 0.12 : 0.24;
-          const clamped = Math.max(-32, Math.min(32, gesture.dx * factor));
+          const factor = atEdge ? 0.14 : 0.52;
+          const limit = atEdge ? 26 : 78;
+          const clamped = Math.max(-limit, Math.min(limit, gesture.dx * factor));
           swipeX.setValue(clamped);
         },
         onPanResponderRelease: (_, gesture) => {
           const idx = currentIdxRef.current;
-          const threshold = Math.abs(gesture.dx) > 64 || Math.abs(gesture.vx) > 0.52;
+          const quickFlick = Math.abs(gesture.vx) > 0.28 && Math.abs(gesture.dx) > 18;
+          const farDrag = Math.abs(gesture.dx) > 40;
+          const shouldSwitch = idx >= 0 && (farDrag || quickFlick);
           let targetIdx = idx;
 
-          if (idx >= 0 && threshold) {
+          if (shouldSwitch) {
             if (gesture.dx < 0 && idx < SWIPE_TABS.length - 1) targetIdx = idx + 1;
             else if (gesture.dx > 0 && idx > 0) targetIdx = idx - 1;
           }
 
-          Animated.spring(swipeX, {
-            toValue: 0,
-            damping: 22,
-            stiffness: 300,
-            mass: 0.7,
-            useNativeDriver: true,
-          }).start();
-
           if (targetIdx !== idx && targetIdx >= 0 && targetIdx < SWIPE_TABS.length) {
+            const goingNext = targetIdx > idx;
+            swipeAnimatingRef.current = true;
             tapHaptic();
             currentIdxRef.current = targetIdx;
-            router.navigate(SWIPE_TABS[targetIdx].href as unknown as Href);
+
+            // Smooth directional handoff: glide out, switch tab, glide in from opposite edge.
+            Animated.timing(swipeX, {
+              toValue: goingNext ? -56 : 56,
+              duration: 75,
+              easing: Easing.out(Easing.quad),
+              useNativeDriver: true,
+            }).start(() => {
+              router.navigate(SWIPE_TABS[targetIdx].href as unknown as Href);
+              swipeX.setValue(goingNext ? 48 : -48);
+              Animated.timing(swipeX, {
+                toValue: 0,
+                duration: 210,
+                easing: Easing.out(Easing.cubic),
+                useNativeDriver: true,
+              }).start(() => {
+                swipeAnimatingRef.current = false;
+              });
+            });
+            return;
           }
-        },
-        onPanResponderTerminate: () => {
+
           Animated.spring(swipeX, {
             toValue: 0,
-            damping: 22,
-            stiffness: 300,
-            mass: 0.7,
+            damping: 20,
+            stiffness: 320,
+            mass: 0.65,
+            useNativeDriver: true,
+          }).start();
+        },
+        onPanResponderTerminate: () => {
+          if (swipeAnimatingRef.current) return;
+          Animated.spring(swipeX, {
+            toValue: 0,
+            damping: 20,
+            stiffness: 320,
+            mass: 0.65,
             useNativeDriver: true,
           }).start();
         },
@@ -299,7 +327,7 @@ export default function TabsLayout() {
             freezeOnBlur: true,
             sceneStyle: { backgroundColor: colors.background },
             animation: 'fade',
-            transitionSpec: { animation: 'timing', config: { duration: 150 } },
+            transitionSpec: { animation: 'timing', config: { duration: 110 } },
           }}
         >
           <Tabs.Screen name="index" />
