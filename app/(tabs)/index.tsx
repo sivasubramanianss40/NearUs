@@ -1219,37 +1219,46 @@ export default function HomeScreen() {
               accessibilityLabel="Custom affection message"
               autoFocus
             />
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Send note"
-              disabled={sendingNote || !customNote.trim()}
-              onPress={() => void sendQuick('custom', customNote)}
-              style={[
-                styles.sendNoteBtn,
-                (!customNote.trim() || sendingNote) && styles.sendNoteBtnDisabled,
-              ]}
-            >
-              {sendingNote ? (
-                <ActivityIndicator color="#061412" size="small" />
-              ) : (
-                <>
-                  <Ionicons
-                    name="paper-plane-outline"
-                    size={16}
-                    color={customNote.trim() ? '#061412' : '#A9CCC5'}
-                  />
-                  <Text
-                    style={[
-                      styles.sendNoteBtnText,
-                      !customNote.trim() && styles.sendNoteBtnTextDisabled,
-                    ]}
-                  >
-                    Send note
-                  </Text>
-                </>
-              )}
-            </Pressable>
-            <ModernButton label="Cancel" variant="ghost" onPress={() => setMomentOpen(false)} />
+            <View style={styles.noteModalActions}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Cancel"
+                onPress={() => setMomentOpen(false)}
+                style={styles.cancelNoteBtn}
+              >
+                <Text style={styles.cancelNoteBtnText}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Send note"
+                disabled={sendingNote || !customNote.trim()}
+                onPress={() => void sendQuick('custom', customNote)}
+                style={[
+                  styles.sendNoteBtn,
+                  (!customNote.trim() || sendingNote) && styles.sendNoteBtnDisabled,
+                ]}
+              >
+                {sendingNote ? (
+                  <ActivityIndicator color="#061412" size="small" />
+                ) : (
+                  <>
+                    <Ionicons
+                      name="paper-plane-outline"
+                      size={16}
+                      color={customNote.trim() ? '#061412' : '#A9CCC5'}
+                    />
+                    <Text
+                      style={[
+                        styles.sendNoteBtnText,
+                        !customNote.trim() && styles.sendNoteBtnTextDisabled,
+                      ]}
+                    >
+                      Send note
+                    </Text>
+                  </>
+                )}
+              </Pressable>
+            </View>
           </View>
         </KeyboardAvoidingView>
       </Modal>
@@ -1603,7 +1612,31 @@ const styles = StyleSheet.create({
   },
   modalTitle: { fontFamily: fontFamily.bold, color: colors.text, fontSize: 20, fontWeight: '700' },
   modalSub: { fontFamily: fontFamily.regular, color: colors.textMuted, fontSize: 14 },
+  noteModalActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 4,
+  },
+  cancelNoteBtn: {
+    flex: 1,
+    height: 48,
+    borderRadius: 14,
+    backgroundColor: colors.surfaceRaised,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  cancelNoteBtnText: {
+    fontFamily: fontFamily.medium,
+    color: colors.text,
+    fontSize: 15,
+    fontWeight: '600',
+  },
   sendNoteBtn: {
+    flex: 1,
     height: 48,
     borderRadius: 14,
     backgroundColor: colors.accent,
