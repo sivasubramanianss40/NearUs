@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
+import { requireNativeModule } from 'expo';
 import {
   NOTIFICATION_CATEGORIES,
   NOTIFICATION_CHANNELS,
@@ -11,6 +12,54 @@ import { readCachedAccount } from '@/services/sessionCache';
 const QUICK_BAR_KEY = 'nearus.settings.quick-bar-enabled';
 export const QUICK_BAR_NOTIFICATION_ID = 'nearus-always-on-quick-bar';
 const QUICK_BAR_CONFIRM_ID = 'nearus-quick-bar-confirm';
+const DEFAULT_BODY = 'Tap an action below — Thinking of you, Track, or SOS.';
+
+type NativeQuickBarModule = {
+  setQuickBar?: (enabled: boolean, partnerName: string, body: string) => Promise<void>;
+  updateQuickBarBody?: (partnerName: string, body: string) => Promise<void>;
+  showQuickBarConfirmation?: (title: string, body: string) => Promise<void>;
+  addListener?: (eventName: string, listener: (event: { action?: string }) => void) => { remove: () => void };
+};
+
+let cachedNative: NativeQuickBarModule | null | undefined;
+
+function getNativeQuickBar(): NativeQuickBarModule | null {
+  if (Platform.OS !== 'android') return null;
+  if (cachedNative !== undefined) return cachedNative;
+  try {
+    const mod = requireNativeModule<NativeQuickBarModule>('NearUsWidget');
+    cachedNative = typeof mod.setQuickBar === 'function' ? mod : null;
+  } catch {
+    cachedNative = null;
+  }
+  return cachedNative;
+}
+
+/** True when running on an Android build containing the native auto-repost quick bar. */
+export function isNativeQuickBarAvailable(): boolean {
+  return getNativeQuickBar() !== null;
+}
+
+/**
+ * Listens for silent background button presses from the native pinned quick bar
+ * (Thinking of you / SOS). Returns a cleanup unsubscribe function.
+ */
+export function subscribeNativeQuickBarActions(handler: (action: 'thinking_of_you' | 'sos') => void): () => void {
+  const mod = getNativeQuickBar();
+  if (!mod || typeof mod.addListener !== 'function') return () => {};
+  try {
+    const sub = mod.addListener('onQuickBarAction', (event) => {
+      if (event?.action === 'thinking_of_you' || event?.action === 'sos') {
+        handler(event.action);
+      }
+    });
+    return () => {
+      try { sub.remove(); } catch { /* noop */ }
+    };
+  } catch {
+    return () => {};
+  }
+}
 
 export async function getQuickBarEnabled(): Promise<boolean> {
   try {
@@ -32,13 +81,19 @@ export async function showQuickBarNotification(statusOverride?: string): Promise
   if (!perm?.granted) return false;
 
   const partnerFirst = await getPartnerFirstName();
-  const title = partnerFirst !== 'your partner' ? `NearUs · ${partnerFirst}` : 'NearUs Quick Bar';
-  const body =
-    statusOverride ??
-    'Tap an action below — Thinking of you, Track, or SOS.';
+  const nameForBar = partnerFirst !== 'your partner' ? partnerFirst : '';
+  const body = statusOverride ?? DEFAULT_BODY;
 
-  // Schedule directly with the same identifier so Android updates the ongoing
-  // notification in place without removing or flickering it.
+  const native = getNativeQuickBar();
+  if (native?.setQuickBar) {
+    // Clear any older JS-posted quick bar so only the native auto-repost bar shows.
+    await Notifications.dismissNotificationAsync(QUICK_BAR_NOTIFICATION_ID).catch(() => undefined);
+    await native.setQuickBar(true, nameForBar, body);
+    return true;
+  }
+
+  // Fallback for older APKs (via OTA) without the native auto-repost receiver.
+  const title = nameForBar ? `NearUs · ${nameForBar}` : 'NearUs Quick Bar';
   await Notifications.scheduleNotificationAsync({
     identifier: QUICK_BAR_NOTIFICATION_ID,
     content: {
@@ -70,6 +125,12 @@ export async function showQuickBarConfirmation(title: string, body: string): Pro
   const perm = await Notifications.getPermissionsAsync().catch(() => null);
   if (!perm?.granted) return;
 
+  const native = getNativeQuickBar();
+  if (native?.showQuickBarConfirmation) {
+    await native.showQuickBarConfirmation(title, body).catch(() => undefined);
+    return;
+  }
+
   await Notifications.scheduleNotificationAsync({
     identifier: QUICK_BAR_CONFIRM_ID,
     content: {
@@ -88,13 +149,16 @@ export async function showQuickBarConfirmation(title: string, body: string): Pro
         : null,
   }).catch(() => undefined);
 
-  // Auto-clear the transient confirmation after 4 seconds (never touches the pinned bar).
   setTimeout(() => {
     void Notifications.dismissNotificationAsync(QUICK_BAR_CONFIRM_ID).catch(() => undefined);
   }, 4000);
 }
 
 export async function hideQuickBarNotification(): Promise<void> {
+  const native = getNativeQuickBar();
+  if (native?.setQuickBar) {
+    await native.setQuickBar(false, '', '').catch(() => undefined);
+  }
   await Notifications.dismissNotificationAsync(QUICK_BAR_NOTIFICATION_ID).catch(() => undefined);
   await Notifications.cancelScheduledNotificationAsync(QUICK_BAR_NOTIFICATION_ID).catch(() => undefined);
   await Notifications.dismissNotificationAsync(QUICK_BAR_CONFIRM_ID).catch(() => undefined);
@@ -131,6 +195,10 @@ export async function setQuickBarEnabled(enabled: boolean): Promise<{ ok: boolea
 /** Keeps the pinned quick-action bar alive on app boot / foreground when enabled. */
 export async function syncQuickBarNotification(): Promise<void> {
   const enabled = await getQuickBarEnabled();
-  if (!enabled) return;
+  if (!enabled) {
+    const native = getNativeQuickBar();
+    if (native?.setQuickBar) await native.setQuickBar(false, '', '').catch(() => undefined);
+    return;
+  }
   await showQuickBarNotification().catch(() => undefined);
 }

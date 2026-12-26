@@ -1,5 +1,24 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
   <application>
+    <receiver
+      android:name="expo.modules.nearuswidget.NearUsQuickBarReceiver"
+      android:exported="false">
+      <intent-filter>
+        <action android:name="expo.modules.nearuswidget.QUICK_BAR_DISMISSED" />
+        <action android:name="expo.modules.nearuswidget.QUICK_BAR_THINKING" />
+        <action android:name="expo.modules.nearuswidget.QUICK_BAR_SOS" />
+      </intent-filter>
+    </receiver>
+
+    <receiver
+      android:name="expo.modules.nearuswidget.NearUsQuickBarBootReceiver"
+      android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.BOOT_COMPLETED" />
+      </intent-filter>
+    </receiver>
+
     <receiver
       android:name="expo.modules.nearuswidget.NearUsWidgetReceiver"
       android:exported="true"

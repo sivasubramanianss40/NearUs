@@ -8,6 +8,7 @@ import {
   getPartnerFirstName,
   showQuickBarConfirmation,
   showQuickBarNotification,
+  subscribeNativeQuickBarActions,
   syncQuickBarNotification,
 } from '@/services/quickBar';
 import { sendHeartbeat } from '@/services/pairing';
@@ -45,6 +46,31 @@ Notifications.setNotificationHandler({
     };
   },
 });
+
+async function runQuickThinkingAction() {
+  const name = await getPartnerFirstName();
+  try {
+    await sendHeartbeat('thinking_of_you');
+    await showQuickBarNotification(`Thinking of you sent to ${name} ✓`);
+    await showQuickBarConfirmation(`Sent to ${name}`, `Thinking of you was shared with ${name}.`);
+  } catch {
+    await showQuickBarNotification(`Could not send to ${name} — check connection.`);
+    await showQuickBarConfirmation('Could not send', `Thinking of you could not be shared with ${name}.`);
+  }
+}
+
+async function runQuickSosAction() {
+  const name = await getPartnerFirstName();
+  try {
+    const { eventId } = await startEmergency('sos');
+    if (eventId) void dispatchEmergencyNotification(eventId).catch(() => undefined);
+    await showQuickBarNotification(`SOS alert sent to ${name}`);
+    await showQuickBarConfirmation(`SOS sent to ${name}`, `Emergency alert was shared with ${name}.`);
+  } catch {
+    await showQuickBarNotification(`SOS opened — retry alert for ${name}`);
+  }
+  router.push('/emergency');
+}
 
 async function handleNotificationResponse(response: Notifications.NotificationResponse | null) {
   if (!response) return;
@@ -93,15 +119,7 @@ async function handleNotificationResponse(response: Notifications.NotificationRe
 
   // Always-on quick bar actions
   if (actionId === NOTIFICATION_ACTIONS.quickThinking) {
-    const name = await getPartnerFirstName();
-    try {
-      await sendHeartbeat('thinking_of_you');
-      await showQuickBarNotification(`Thinking of you sent to ${name} ✓`);
-      await showQuickBarConfirmation(`Sent to ${name}`, `Thinking of you was shared with ${name}.`);
-    } catch {
-      await showQuickBarNotification(`Could not send to ${name} — check connection.`);
-      await showQuickBarConfirmation('Could not send', `Thinking of you could not be shared with ${name}.`);
-    }
+    await runQuickThinkingAction();
     return;
   }
   if (actionId === NOTIFICATION_ACTIONS.quickTrack) {
@@ -111,16 +129,7 @@ async function handleNotificationResponse(response: Notifications.NotificationRe
     return;
   }
   if (actionId === NOTIFICATION_ACTIONS.quickSos) {
-    const name = await getPartnerFirstName();
-    try {
-      const { eventId } = await startEmergency('sos');
-      if (eventId) void dispatchEmergencyNotification(eventId).catch(() => undefined);
-      await showQuickBarNotification(`SOS alert sent to ${name}`);
-      await showQuickBarConfirmation(`SOS sent to ${name}`, `Emergency alert was shared with ${name}.`);
-    } catch {
-      await showQuickBarNotification(`SOS opened — retry alert for ${name}`);
-    }
-    router.push('/emergency');
+    await runQuickSosAction();
     return;
   }
 
@@ -163,11 +172,16 @@ export default function RootLayout() {
     const subscription = Notifications.addNotificationResponseReceivedListener((response: Notifications.NotificationResponse) => {
       void handleNotificationResponse(response);
     });
+    const unsubNativeBar = subscribeNativeQuickBarActions((action) => {
+      if (action === 'thinking_of_you') void runQuickThinkingAction();
+      else if (action === 'sos') void runQuickSosAction();
+    });
     const appSub = AppState.addEventListener('change', (nextState) => {
       if (nextState === 'active') void syncQuickBarNotification();
     });
     return () => {
       subscription.remove();
+      unsubNativeBar();
       appSub.remove();
     };
   }, []);

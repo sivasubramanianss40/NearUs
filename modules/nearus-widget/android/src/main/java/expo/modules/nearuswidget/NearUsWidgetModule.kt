@@ -70,7 +70,16 @@ class NearUsWidgetModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("NearUsWidget")
 
+    Events("onQuickBarAction")
+
+    OnCreate {
+      NearUsQuickBarBridge.listener = { action ->
+        sendEvent("onQuickBarAction", mapOf("action" to action))
+      }
+    }
+
     OnDestroy {
+      NearUsQuickBarBridge.listener = null
       synchronized(this) { stopAlarmLocked() }
     }
 
@@ -184,6 +193,24 @@ class NearUsWidgetModule : Module() {
         }
         context.startActivity(intent)
       }
+    }
+
+    AsyncFunction("setQuickBar") { enabled: Boolean, partnerName: String?, body: String? ->
+      val context = appContext.reactContext?.applicationContext ?: return@AsyncFunction Unit
+      NearUsQuickBarManager.setEnabled(context, enabled, partnerName, body)
+      return@AsyncFunction Unit
+    }
+
+    AsyncFunction("updateQuickBarBody") { partnerName: String?, body: String? ->
+      val context = appContext.reactContext?.applicationContext ?: return@AsyncFunction Unit
+      NearUsQuickBarManager.updateBody(context, partnerName, body)
+      return@AsyncFunction Unit
+    }
+
+    AsyncFunction("showQuickBarConfirmation") { title: String, body: String ->
+      val context = appContext.reactContext?.applicationContext ?: return@AsyncFunction Unit
+      NearUsQuickBarManager.showConfirmation(context, title, body)
+      return@AsyncFunction Unit
     }
   }
 }
