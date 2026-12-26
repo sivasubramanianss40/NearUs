@@ -31,6 +31,7 @@ import {
   type SafetyTimerState,
 } from '@/services/safetyTimer';
 import { formatRelativeTime, isLocationStale, withTimeout } from '@/utils/format';
+import { resolveExactPlaceName } from '@/utils/geocode';
 import { formatTelemetry } from '@/services/telemetry';
 import { callHref, startCall } from '@/services/calls';
 import { logSecurityEvent } from '@/services/security';
@@ -685,12 +686,25 @@ export default function EmergencyScreen() {
 function EmergencyLocation({ point }: { point: LocationUpdate }) {
   const stale = isLocationStale(point.updated_at);
   const telemetry = formatTelemetry(point);
+  const [place, setPlace] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void resolveExactPlaceName(point).then((name) => {
+      if (active) setPlace(name);
+    });
+    return () => { active = false; };
+  }, [point.latitude, point.longitude]);
+
   return (
     <View style={styles.locationBox}>
       <View style={styles.locHead}>
         <Text style={styles.locLabel}>Last location · {formatRelativeTime(point.updated_at)}</Text>
         <Text style={[styles.locState, !stale && styles.locStateLive]}>{stale ? 'Stale' : 'Recent'}</Text>
       </View>
+      {place ? (
+        <Text style={styles.locPlace} numberOfLines={2}>{place}</Text>
+      ) : null}
       <Text style={styles.meta}>
         {point.latitude.toFixed(4)}, {point.longitude.toFixed(4)}
         {point.accuracy_meters != null ? `  ·  ±${Math.round(point.accuracy_meters)} m` : ''}
@@ -895,6 +909,7 @@ const styles = StyleSheet.create({
   },
   locHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   locLabel: { flex: 1, fontFamily: fontFamily.medium, color: colors.text, fontSize: 13, fontWeight: '600' },
+  locPlace: { fontFamily: fontFamily.medium, color: '#ECF4F1', fontSize: 13.5, lineHeight: 19 },
   locState: { fontFamily: fontFamily.medium, color: colors.textSubtle, fontSize: 11.5 },
   locStateLive: { color: colors.accent },
 

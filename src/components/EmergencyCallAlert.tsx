@@ -24,6 +24,7 @@ import { callHref, startCall } from '@/services/calls';
 import { readCachedAccount, resolveConnectedUser } from '@/services/sessionCache';
 import { successHaptic, tapHaptic, warningHaptic } from '@/services/haptics';
 import { distanceKm, formatRelativeTime } from '@/utils/format';
+import { resolveExactPlaceName } from '@/utils/geocode';
 import { ScalePressable } from '@/components/ui/Motion';
 import { colors, fontFamily } from '@/theme/tokens';
 
@@ -50,6 +51,7 @@ export function EmergencyCallAlert() {
   const [silencedId, setSilencedId] = useState<string | null>(null);
   const [dismissedId, setDismissedId] = useState<string | null>(null);
   const [locations, setLocations] = useState<LocationUpdate[]>([]);
+  const [partnerPlace, setPartnerPlace] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(Date.now());
   const [busy, setBusy] = useState(false);
 
@@ -187,11 +189,21 @@ export function EmergencyCallAlert() {
     };
   }, [isVisible, isSilenced, ring1, ring2]);
 
+  const partnerLoc = locations.find((p) => p.user_id === partnerId);
+  const ownLoc = locations.find((p) => p.user_id === userId);
+
+  useEffect(() => {
+    if (!partnerLoc) { setPartnerPlace(null); return; }
+    let active = true;
+    void resolveExactPlaceName(partnerLoc).then((name) => {
+      if (active) setPartnerPlace(name);
+    });
+    return () => { active = false; };
+  }, [partnerLoc?.latitude, partnerLoc?.longitude]);
+
   if (!isVisible || !activeAlert) return null;
 
   const isSos = activeAlert.activation_level === 'sos';
-  const partnerLoc = locations.find((p) => p.user_id === partnerId);
-  const ownLoc = locations.find((p) => p.user_id === userId);
   const dist = ownLoc && partnerLoc
     ? distanceKm(ownLoc.latitude, ownLoc.longitude, partnerLoc.latitude, partnerLoc.longitude)
     : null;
@@ -327,7 +339,8 @@ export function EmergencyCallAlert() {
                 style={styles.locPill}
               >
                 <Ionicons name="navigate" size={14} color={isSos ? '#FCA5A5' : colors.accent} />
-                <Text style={styles.locText}>
+                <Text style={styles.locText} numberOfLines={2}>
+                  {partnerPlace ? `${partnerPlace}\n` : ''}
                   {distLabel ? `${distLabel} · ` : ''}
                   Updated {formatRelativeTime(partnerLoc.updated_at)}
                 </Text>

@@ -27,36 +27,11 @@ import { OrbitMapCard } from '@/components/ui/OrbitMapCard';
 import { resolveConnectedUser } from '@/services/sessionCache';
 import { colors, fontFamily, radius, spacing } from '@/theme/tokens';
 import { compassBearing, distanceKm, formatDaysTogether, formatRelativeTime, isLocationStale } from '@/utils/format';
+import { resolveExactPlaceName } from '@/utils/geocode';
 import { Alert } from '@/services/alert';
 
 const CONNECT_ROUTE = '/(tabs)/connect' as unknown as Href;
 const HERO_PHOTO_KEY = (uid: string) => `nearus.home.partner-photo.${uid}`;
-
-const placeCache = new Map<string, string>();
-
-async function resolvePlaceName(point?: LocationUpdate): Promise<string | null> {
-  if (!point) return null;
-  const key = `${point.latitude.toFixed(3)},${point.longitude.toFixed(3)}`;
-  const cached = placeCache.get(key);
-  if (cached) return cached;
-  try {
-    const [result] = await Location.reverseGeocodeAsync({
-      latitude: point.latitude,
-      longitude: point.longitude,
-    });
-    if (!result) return null;
-    const parts = [result.district || result.name || result.street, result.city || result.subregion || result.region]
-      .filter((v): v is string => !!v && v.trim().length > 0);
-    const label = [...new Set(parts)].slice(0, 2).join(', ');
-    if (label) {
-      placeCache.set(key, label);
-      return label;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
 
 export default function OrbitScreen() {
   const insets = useSafeAreaInsets();
@@ -183,13 +158,13 @@ export default function OrbitScreen() {
 
   useEffect(() => {
     let active = true;
-    void resolvePlaceName(mine).then((name) => { if (active) setMyPlace(name); });
+    void resolveExactPlaceName(mine).then((name) => { if (active) setMyPlace(name); });
     return () => { active = false; };
   }, [mine?.latitude?.toFixed(3), mine?.longitude?.toFixed(3)]);
 
   useEffect(() => {
     let active = true;
-    void resolvePlaceName(partner).then((name) => { if (active) setPartnerPlace(name); });
+    void resolveExactPlaceName(partner).then((name) => { if (active) setPartnerPlace(name); });
     return () => { active = false; };
   }, [partner?.latitude?.toFixed(3), partner?.longitude?.toFixed(3)]);
 
@@ -636,7 +611,9 @@ function LocationRow({
           </View>
         ) : point ? (
           <>
-            {place ? <Text style={styles.placeLine} numberOfLines={1}>{place}</Text> : null}
+            <Text style={styles.placeLine} numberOfLines={2}>
+              {place ?? 'Finding exact location…'}
+            </Text>
             <Text style={styles.coords} numberOfLines={1}>
               {point.latitude.toFixed(4)}, {point.longitude.toFixed(4)}
               {point.accuracy_meters != null ? `  ·  ±${Math.round(point.accuracy_meters)} m` : ''}
