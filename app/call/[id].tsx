@@ -122,6 +122,26 @@ export default function CallScreen() {
     };
   }, [callId]);
 
+  // Safety poll while ringing so a dropped Realtime packet never leaves caller/callee stuck.
+  const pollingStatus = call?.status ?? null;
+  useEffect(() => {
+    if (!supabase || !callId || pollingStatus !== 'ringing') return;
+    let active = true;
+    const timer = setInterval(() => {
+      void loadCall(callId)
+        .then((latest) => {
+          if (active && latest && latest.status !== 'ringing') {
+            setCall(latest);
+          }
+        })
+        .catch(() => undefined);
+    }, 2500);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [callId, pollingStatus]);
+
   // Request microphone (and camera for video calls) right when call screen opens
   const ensureCallPermissions = useCallback(async (isVideoCall: boolean): Promise<{ mic: boolean; cam: boolean }> => {
     const mic = micPerm?.granted ? micPerm : await requestMicPerm();
