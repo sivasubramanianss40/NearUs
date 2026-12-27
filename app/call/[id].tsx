@@ -140,7 +140,7 @@ export default function CallScreen() {
         const oneWayCam = isCameraViewType(session.call_type);
         const oneWayAud = isAudioListenType(session.call_type);
         const iAmViewer = (oneWayCam || oneWayAud) && session.caller_id === user.id;
-        setCameraOn(session.call_type === 'video' || (oneWayCam && !iAmViewer));
+        setCameraOn(session.call_type === 'video' || (oneWayCam && !iAmViewer && session.status === 'active'));
         setSpeakerOn(session.call_type === 'video' || (oneWayAud && iAmViewer));
         if (oneWayCam) {
           setCameraFacing(cameraFacingForType(session.call_type));
@@ -486,6 +486,9 @@ export default function CallScreen() {
     try {
       await answerCall(call.id);
       successHaptic();
+      if (isCameraViewType(call.call_type)) {
+        setCameraOn(true);
+      }
       setCall({ ...call, status: 'active', answered_at: new Date().toISOString() });
     } catch (error) {
       Alert.alert('Could not answer call', error instanceof Error ? error.message : 'Please try again.');
@@ -548,8 +551,9 @@ export default function CallScreen() {
     ? (require('@/components/LiveKitCallView') as { LiveKitCallView: typeof LiveKitCallViewType }).LiveKitCallView
     : null;
   const hasCamPermission = Boolean(cameraPerm?.granted || camGranted);
-  const showRingingCamera = Boolean(!closing && !isViewer && call?.status === 'ringing' && isVideo && cameraOn && hasCamPermission && !liveKitActive);
-  const showActiveFallbackPip = Boolean(!closing && !isViewer && call?.status === 'active' && isVideo && cameraOn && hasCamPermission && !liveKitActive);
+  // Never turn on ringing camera preview for one-way check-ins (only after partner taps Allow & share).
+  const showRingingCamera = Boolean(!closing && !isOneWayCheckin && call?.status === 'ringing' && isVideo && cameraOn && hasCamPermission && !liveKitActive);
+  const showActiveFallbackPip = Boolean(!closing && !isOneWayCheckin && call?.status === 'active' && isVideo && cameraOn && hasCamPermission && !liveKitActive);
 
   const statusLabel = !call
     ? ''
