@@ -385,7 +385,7 @@ export default function RootLayout() {
         >
           <Stack.Screen name="index" />
           <Stack.Screen name="(auth)" />
-          <Stack.Screen name="(tabs)" />
+          <Stack.Screen name="(tabs)" options={{ animation: 'none', freezeOnBlur: false }} />
           <Stack.Screen name="meetup" options={{ animation: 'fade', contentStyle: { backgroundColor: colors.background } }} />
           <Stack.Screen name="notifications" options={{ animation: 'fade', contentStyle: { backgroundColor: colors.background } }} />
           <Stack.Screen name="join" options={{ animation: 'fade' }} />
@@ -410,6 +410,7 @@ export default function RootLayout() {
             options={{
               presentation: 'card',
               animation: 'none',
+              freezeOnBlur: false,
               contentStyle: { backgroundColor: colors.background },
             }}
           />

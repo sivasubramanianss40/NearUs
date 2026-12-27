@@ -452,6 +452,7 @@ export default function CallScreen() {
     if (leavingRef.current) return;
     leavingRef.current = true;
     stopCallRingtone();
+    setClosing(true);
     setLivekitSession(null);
     setCameraOn(false);
     void stopCallAudioSession();
@@ -463,10 +464,9 @@ export default function CallScreen() {
       }
     };
     if (hadVideoSurface) {
-      // Unmount WebRTC VideoTrack / CameraView briefly before popping so Android
-      // releases the hardware SurfaceView cleanly with zero lingering black frame.
-      setClosing(true);
-      setTimeout(exit, 48);
+      // Unmount ONLY the native VideoTrack/CameraView surfaces for one frame
+      // while keeping the call screen visible so there is never a black flash.
+      requestAnimationFrame(() => exit());
     } else {
       exit();
     }
@@ -590,10 +590,6 @@ export default function CallScreen() {
               : isOneWayAudio
                 ? 'Audio check-in ended'
                 : 'Call ended';
-
-  if (closing) {
-    return <View style={styles.root} />;
-  }
 
   return (
     <View
