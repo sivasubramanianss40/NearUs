@@ -341,7 +341,8 @@ export default function EmergencyScreen() {
     const activeOwn = sessions.some((session) => session.activated_by === userId);
     let placeSnippet = '';
     if (ownLoc) {
-      const place = await resolveExactPlaceName(ownLoc).catch(() => null);
+      // Cap geocoding at 900ms so Android Messages opens almost instantaneously even on weak data.
+      const place = await withTimeout(resolveExactPlaceName(ownLoc), 900, '').catch(() => '');
       if (place) placeSnippet = `${place} — `;
     }
     const locLink = ownLoc

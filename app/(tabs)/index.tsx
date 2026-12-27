@@ -671,48 +671,49 @@ export default function HomeScreen() {
     );
   };
 
-  async function sendQuick(type: HeartbeatType, message?: string) {
+  function sendQuick(type: HeartbeatType, message?: string) {
     if (!coupleId) { router.push(CONNECT_ROUTE); return; }
-    tapHaptic();
+    const cleanMessage = message?.trim();
     const shortLabel = type === 'custom'
       ? 'note'
       : (QUICK_ORBS.find((q) => q.type === type)?.label.replace('\n', ' ') ?? 'moment');
+
+    // Instant optimistic UI: haptic + toast + close modal on frame 1!
+    successHaptic();
     if (type === 'custom') {
-      setSendingNote(true);
+      setCustomNote('');
+      setMomentOpen(false);
+      showToast(`Sent note to ${partnerName ?? 'your partner'}`);
     } else {
-      setSendingType(type);
-      setSentType(null);
-      showToast(`Sending ${shortLabel}…`, true);
-    }
-    try {
-      const { delivery } = await sendHeartbeat(type, message?.trim());
-      successHaptic();
-      if (type !== 'custom') {
-        setSendingType(null);
-        setSentType(type);
-        if (sentTimerRef.current) clearTimeout(sentTimerRef.current);
-        sentTimerRef.current = setTimeout(() => setSentType(null), 1150);
-      }
-      if (delivery?.suppressed === 'quiet_hours') {
-        showToast(`Saved ${shortLabel} · quiet hours`);
-      } else if (delivery?.delivery_error) {
-        showToast(`Saved ${shortLabel} · push delayed`);
-      } else {
-        showToast(`Sent ${shortLabel} to ${partnerName ?? 'your partner'}`);
-      }
-      if (type === 'custom') {
-        setCustomNote('');
-        setMomentOpen(false);
-      }
-      const updated = await loadRecentHeartbeats(coupleId).catch(() => null);
-      if (updated) setHeartbeats(updated);
-    } catch (error) {
-      hideToast();
-      Alert.alert('Could not send', error instanceof Error ? error.message : 'Please try again.');
-    } finally {
       setSendingType(null);
-      setSendingNote(false);
+      setSentType(type);
+      if (sentTimerRef.current) clearTimeout(sentTimerRef.current);
+      sentTimerRef.current = setTimeout(() => setSentType(null), 1150);
+      showToast(`Sent ${shortLabel} to ${partnerName ?? 'your partner'}`);
     }
+
+    void sendHeartbeat(type, cleanMessage)
+      .then(({ delivery }) => {
+        if (delivery?.suppressed === 'quiet_hours') {
+          showToast(`Saved ${shortLabel} · quiet hours`);
+        } else if (delivery?.delivery_error) {
+          showToast(`Saved ${shortLabel} · push delayed`);
+        }
+        return loadRecentHeartbeats(coupleId).catch(() => null);
+      })
+      .then((updated) => {
+        if (updated) setHeartbeats(updated);
+      })
+      .catch((error) => {
+        if (type === 'custom' && cleanMessage) {
+          setCustomNote(cleanMessage);
+          setMomentOpen(true);
+        } else {
+          setSentType(null);
+        }
+        hideToast();
+        Alert.alert('Could not send', error instanceof Error ? error.message : 'Please try again.');
+      });
   }
 
   const triggerDirectSos = useCallback(async () => {

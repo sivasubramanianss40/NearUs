@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { InteractionManager, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Animated, InteractionManager, StyleSheet, Text, View } from 'react-native';
 import { router, useFocusEffect, type Href } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CameraView, useCameraPermissions } from 'expo-camera';
@@ -48,6 +48,27 @@ export default function LiveScreen() {
   const [previewOpen, setPreviewOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [sentPingId, setSentPingId] = useState<string | null>(null);
+  const [toastText, setToastText] = useState<string | null>(null);
+  const toastOpacity = useRef(new Animated.Value(0)).current;
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const sentPingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showToast = useCallback((text: string) => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToastText(text);
+    Animated.timing(toastOpacity, { toValue: 1, duration: 130, useNativeDriver: true }).start();
+    toastTimerRef.current = setTimeout(() => {
+      Animated.timing(toastOpacity, { toValue: 0, duration: 180, useNativeDriver: true }).start(() => {
+        setToastText(null);
+      });
+    }, 1800);
+  }, [toastOpacity]);
+
+  useEffect(() => () => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    if (sentPingTimerRef.current) clearTimeout(sentPingTimerRef.current);
+  }, []);
 
   const firstNamePartner = partnerName.trim().split(' ')[0] || 'your partner';
 
@@ -214,7 +235,7 @@ export default function LiveScreen() {
       setPreviewOpen(false);
       if (type === 'video' && wasPreviewOpen) {
         // Let Android cleanly release the inline CameraView before /call opens it.
-        await new Promise<void>((resolve) => setTimeout(resolve, 120));
+        await new Promise<void>((resolve) => setTimeout(resolve, 80));
       }
       const callId = await startCall(type);
       successHaptic();
@@ -226,7 +247,7 @@ export default function LiveScreen() {
     }
   };
 
-  const handleQuickPing = async (id: string, text: string) => {
+  const handleQuickPing = (id: string, label: string, text: string) => {
     if (!partnerId) {
       router.push(CONNECT_ROUTE);
       return;
@@ -249,17 +270,25 @@ export default function LiveScreen() {
       );
       return;
     }
-    tapHaptic();
-    setBusyAction(id);
-    try {
-      await sendHeartbeat('custom', text);
-      successHaptic();
-      Alert.alert('Sent', `Let ${firstNamePartner} know you want to talk.`);
-    } catch (error) {
-      Alert.alert('Could not send', error instanceof Error ? error.message : 'Please try again.');
-    } finally {
-      setBusyAction(null);
-    }
+    // Instant optimistic feedback: haptic + highlight + non-blocking toast on frame 1!
+    successHaptic();
+    setSentPingId(id);
+    if (sentPingTimerRef.current) clearTimeout(sentPingTimerRef.current);
+    sentPingTimerRef.current = setTimeout(() => setSentPingId(null), 1400);
+    showToast(`Sent “${label}” to ${firstNamePartner}`);
+
+    void sendHeartbeat('custom', text)
+      .then(({ delivery }) => {
+        if (delivery?.suppressed === 'quiet_hours') {
+          showToast(`Saved · quiet hours on`);
+        } else if (delivery?.delivery_error) {
+          showToast(`Saved · push delayed`);
+        }
+      })
+      .catch((error) => {
+        setSentPingId(null);
+        Alert.alert('Could not send', error instanceof Error ? error.message : 'Please try again.');
+      });
   };
 
   const camStatus = liveState.mutualCamera
@@ -439,20 +468,22 @@ export default function LiveScreen() {
               </View>
 
               <View style={styles.pingRow}>
-                {QUICK_VOICE_PINGS.map((ping) => (
-                  <ScalePressable
-                    key={ping.id}
-                    accessibilityRole="button"
-                    disabled={busyAction !== null}
-                    onPress={() => void handleQuickPing(ping.id, ping.text)}
-                    containerStyle={styles.pingWrap}
-                    style={styles.pingPill}
-                  >
-                    <Text style={styles.pingText} numberOfLines={1}>
-                      {busyAction === ping.id ? 'Sending…' : ping.label}
-                    </Text>
-                  </ScalePressable>
-                ))}
+                {QUICK_VOICE_PINGS.map((ping) => {
+                  const isSent = sentPingId === ping.id;
+                  return (
+                    <ScalePressable
+                      key={ping.id}
+                      accessibilityRole="button"
+                      onPress={() => handleQuickPing(ping.id, ping.label, ping.text)}
+                      containerStyle={styles.pingWrap}
+                      style={[styles.pingPill, isSent && styles.pingPillSent]}
+                    >
+                      <Text style={[styles.pingText, isSent && styles.pingTextSent]} numberOfLines={1}>
+                        {isSent ? 'Sent ✓' : ping.label}
+                      </Text>
+                    </ScalePressable>
+                  );
+                })}
               </View>
             </View>
 
@@ -466,6 +497,17 @@ export default function LiveScreen() {
           </View>
         )}
       </ModernRefreshScroll>
+      {toastText ? (
+        <Animated.View
+          pointerEvents="none"
+          style={[styles.toastWrap, { bottom: Math.max(insets.bottom + 8, 14) + 78, opacity: toastOpacity }]}
+        >
+          <View style={styles.toastPill}>
+            <Ionicons name="checkmark-circle" size={15} color={colors.accent} />
+            <Text style={styles.toastText} numberOfLines={1}>{toastText}</Text>
+          </View>
+        </Animated.View>
+      ) : null}
     </View>
   );
 }
@@ -732,10 +774,43 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     overflow: 'hidden',
   },
+  pingPillSent: {
+    backgroundColor: colors.accentSoft,
+    borderColor: 'rgba(45, 212, 191, 0.36)',
+  },
   pingText: {
     fontFamily: fontFamily.medium,
     color: '#DCE6E2',
     fontSize: 12.5,
+    fontWeight: '500',
+  },
+  pingTextSent: {
+    color: colors.accent,
+    fontWeight: '600',
+  },
+
+  toastWrap: {
+    position: 'absolute',
+    left: 20,
+    right: 20,
+    alignItems: 'center',
+  },
+  toastPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 999,
+    backgroundColor: 'rgba(10, 18, 17, 0.96)',
+    borderWidth: 1,
+    borderColor: 'rgba(45, 212, 191, 0.32)',
+    overflow: 'hidden',
+  },
+  toastText: {
+    fontFamily: fontFamily.medium,
+    color: colors.text,
+    fontSize: 13,
     fontWeight: '500',
   },
 
