@@ -38,6 +38,8 @@ export default function CallScreen() {
   const [mediaDetail, setMediaDetail] = useState<string | null>(null);
   const [livekitSession, setLivekitSession] = useState<LiveKitTokenPayload | null>(null);
   const [permDenied, setPermDenied] = useState<'mic' | 'camera' | null>(null);
+  const [micGranted, setMicGranted] = useState(false);
+  const [camGranted, setCamGranted] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
 
@@ -123,7 +125,9 @@ export default function CallScreen() {
   // Request microphone (and camera for video calls) right when call screen opens
   const ensureCallPermissions = useCallback(async (isVideoCall: boolean): Promise<{ mic: boolean; cam: boolean }> => {
     const mic = micPerm?.granted ? micPerm : await requestMicPerm();
+    setMicGranted(Boolean(mic.granted));
     if (!mic.granted) {
+      setCamGranted(false);
       setPermDenied('mic');
       setMediaState('pending');
       setMediaDetail('Microphone access is required for voice and video calls. Enable it in Settings.');
@@ -131,6 +135,7 @@ export default function CallScreen() {
     }
     if (isVideoCall) {
       const cam = cameraPerm?.granted ? cameraPerm : await requestCameraPerm();
+      setCamGranted(Boolean(cam.granted));
       if (!cam.granted) {
         setCameraOn(false);
         setPermDenied('camera');
@@ -363,8 +368,8 @@ export default function CallScreen() {
           serverUrl={livekitSession.url}
           token={livekitSession.token}
           isVideo={isVideo}
-          audioAllowed={Boolean(micPerm?.granted)}
-          videoAllowed={Boolean(cameraPerm?.granted)}
+          audioAllowed={Boolean(micPerm?.granted || micGranted)}
+          videoAllowed={Boolean(cameraPerm?.granted || camGranted)}
           micMuted={micMuted}
           speakerOn={speakerOn}
           cameraOn={cameraOn}
@@ -556,9 +561,9 @@ export default function CallScreen() {
                       }}
                       style={[styles.circleBtn, styles.neutralBtn, speakerOn && styles.toggledBtn]}
                     >
-                      <Ionicons name={speakerOn ? 'volume-high' : 'volume-medium-outline'} size={23} color={speakerOn ? '#09100F' : colors.text} />
+                      <Ionicons name={speakerOn ? 'volume-high' : 'volume-low-outline'} size={23} color={speakerOn ? '#09100F' : colors.text} />
                     </ScalePressable>
-                    <Text style={styles.controlLabel}>Speaker</Text>
+                    <Text style={styles.controlLabel}>{speakerOn ? 'Speaker' : 'Earpiece'}</Text>
                   </View>
 
                   {isVideo ? (
