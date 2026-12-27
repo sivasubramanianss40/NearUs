@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { Ionicons } from '@expo/vector-icons';
 import { supabase, uniqueChannelName } from '@/services/supabase';
-import { loadPairing, sendHeartbeat } from '@/services/pairing';
+import { describeHeartbeatDelivery, loadPairing, sendHeartbeat } from '@/services/pairing';
 import { callHref, startCall, type CallType } from '@/services/calls';
 import {
   defaultLiveCheckinPreferences,
@@ -13,7 +13,7 @@ import {
   type MutualLiveCheckinState,
 } from '@/services/liveCheckin';
 import { readCachedAccount, resolveConnectedUser } from '@/services/sessionCache';
-import { successHaptic, tapHaptic } from '@/services/haptics';
+import { successHaptic, tapHaptic, warningHaptic } from '@/services/haptics';
 import { ModernRefreshScroll, ScalePressable } from '@/components/ui/UiBundle';
 import { Alert } from '@/services/alert';
 import { colors, fontFamily, radius } from '@/theme/tokens';
@@ -49,20 +49,26 @@ export default function LiveScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [sentPingId, setSentPingId] = useState<string | null>(null);
+  const [sendingPingId, setSendingPingId] = useState<string | null>(null);
+  const [failedPingId, setFailedPingId] = useState<string | null>(null);
   const [toastText, setToastText] = useState<string | null>(null);
+  const [toastTone, setToastTone] = useState<'ok' | 'warn' | 'sending'>('ok');
   const toastOpacity = useRef(new Animated.Value(0)).current;
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sentPingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const showToast = useCallback((text: string) => {
+  const showToast = useCallback((text: string, tone: 'ok' | 'warn' | 'sending' = 'ok', sticky = false) => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToastTone(tone);
     setToastText(text);
     Animated.timing(toastOpacity, { toValue: 1, duration: 130, useNativeDriver: true }).start();
-    toastTimerRef.current = setTimeout(() => {
-      Animated.timing(toastOpacity, { toValue: 0, duration: 180, useNativeDriver: true }).start(() => {
-        setToastText(null);
-      });
-    }, 1800);
+    if (!sticky) {
+      toastTimerRef.current = setTimeout(() => {
+        Animated.timing(toastOpacity, { toValue: 0, duration: 180, useNativeDriver: true }).start(() => {
+          setToastText(null);
+        });
+      }, 2600);
+    }
   }, [toastOpacity]);
 
   useEffect(() => () => {
@@ -270,24 +276,42 @@ export default function LiveScreen() {
       );
       return;
     }
-    // Instant optimistic feedback: haptic + highlight + non-blocking toast on frame 1!
-    successHaptic();
-    setSentPingId(id);
-    if (sentPingTimerRef.current) clearTimeout(sentPingTimerRef.current);
-    sentPingTimerRef.current = setTimeout(() => setSentPingId(null), 1400);
-    showToast(`Sent “${label}” to ${firstNamePartner}`);
+    if (sendingPingId) return;
+    tapHaptic();
+    setSendingPingId(id);
+    setFailedPingId(null);
+    setSentPingId(null);
+    showToast(`Sending “${label}”…`, 'sending', true);
 
     void sendHeartbeat('custom', text)
       .then(({ delivery }) => {
-        if (delivery?.suppressed === 'quiet_hours') {
-          showToast(`Saved · quiet hours on`);
-        } else if (delivery?.delivery_error) {
-          showToast(`Saved · push delayed`);
+        const verdict = describeHeartbeatDelivery(`“${label}”`, firstNamePartner, delivery);
+        if (verdict.delivered) {
+          successHaptic();
+          setSentPingId(id);
+          showToast(verdict.message, 'ok', false);
+        } else {
+          warningHaptic();
+          setFailedPingId(id);
+          showToast(verdict.message, 'warn', false);
         }
+        if (sentPingTimerRef.current) clearTimeout(sentPingTimerRef.current);
+        sentPingTimerRef.current = setTimeout(() => {
+          setSentPingId(null);
+          setFailedPingId(null);
+        }, 2200);
       })
       .catch((error) => {
-        setSentPingId(null);
-        Alert.alert('Could not send', error instanceof Error ? error.message : 'Please try again.');
+        warningHaptic();
+        setFailedPingId(id);
+        showToast(`Not sent to ${firstNamePartner} · check connection`, 'warn', false);
+        Alert.alert(
+          `Could not send to ${firstNamePartner}`,
+          error instanceof Error ? error.message : 'Check your connection and try again.',
+        );
+      })
+      .finally(() => {
+        setSendingPingId(null);
       });
   };
 
@@ -469,17 +493,31 @@ export default function LiveScreen() {
 
               <View style={styles.pingRow}>
                 {QUICK_VOICE_PINGS.map((ping) => {
+                  const isSending = sendingPingId === ping.id;
                   const isSent = sentPingId === ping.id;
+                  const isFailed = failedPingId === ping.id;
                   return (
                     <ScalePressable
                       key={ping.id}
                       accessibilityRole="button"
+                      disabled={sendingPingId !== null}
                       onPress={() => handleQuickPing(ping.id, ping.label, ping.text)}
                       containerStyle={styles.pingWrap}
-                      style={[styles.pingPill, isSent && styles.pingPillSent]}
+                      style={[
+                        styles.pingPill,
+                        isSent && styles.pingPillSent,
+                        isFailed && styles.pingPillFailed,
+                      ]}
                     >
-                      <Text style={[styles.pingText, isSent && styles.pingTextSent]} numberOfLines={1}>
-                        {isSent ? 'Sent ✓' : ping.label}
+                      <Text
+                        style={[
+                          styles.pingText,
+                          isSent && styles.pingTextSent,
+                          isFailed && styles.pingTextFailed,
+                        ]}
+                        numberOfLines={1}
+                      >
+                        {isSending ? 'Sending…' : isSent ? 'Delivered ✓' : isFailed ? 'Not delivered' : ping.label}
                       </Text>
                     </ScalePressable>
                   );
@@ -502,8 +540,12 @@ export default function LiveScreen() {
           pointerEvents="none"
           style={[styles.toastWrap, { bottom: Math.max(insets.bottom + 8, 14) + 78, opacity: toastOpacity }]}
         >
-          <View style={styles.toastPill}>
-            <Ionicons name="checkmark-circle" size={15} color={colors.accent} />
+          <View style={[styles.toastPill, toastTone === 'warn' && styles.toastPillWarn]}>
+            <Ionicons
+              name={toastTone === 'warn' ? 'alert-circle' : toastTone === 'sending' ? 'time-outline' : 'checkmark-circle'}
+              size={15}
+              color={toastTone === 'warn' ? '#FCA5A5' : toastTone === 'sending' ? colors.textMuted : colors.accent}
+            />
             <Text style={styles.toastText} numberOfLines={1}>{toastText}</Text>
           </View>
         </Animated.View>
@@ -778,6 +820,10 @@ const styles = StyleSheet.create({
     backgroundColor: colors.accentSoft,
     borderColor: 'rgba(45, 212, 191, 0.36)',
   },
+  pingPillFailed: {
+    backgroundColor: colors.dangerSurface,
+    borderColor: colors.dangerBorder,
+  },
   pingText: {
     fontFamily: fontFamily.medium,
     color: '#DCE6E2',
@@ -786,6 +832,10 @@ const styles = StyleSheet.create({
   },
   pingTextSent: {
     color: colors.accent,
+    fontWeight: '600',
+  },
+  pingTextFailed: {
+    color: colors.dangerText,
     fontWeight: '600',
   },
 
@@ -806,6 +856,9 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'rgba(45, 212, 191, 0.32)',
     overflow: 'hidden',
+  },
+  toastPillWarn: {
+    borderColor: colors.dangerBorder,
   },
   toastText: {
     fontFamily: fontFamily.medium,

@@ -25,7 +25,7 @@ import { DotMatrixText } from '@/components/ui/DotMatrixText';
 import { supabase, uniqueChannelName } from '@/services/supabase';
 import { registerPushDevice, unregisterPushDevice, dispatchEmergencyNotification } from '@/services/notifications';
 import { startEmergency } from '@/services/emergency';
-import { loadPairing, loadRecentHeartbeats, sendHeartbeat, type HeartbeatEvent, type HeartbeatType, type Pairing } from '@/services/pairing';
+import { describeHeartbeatDelivery, loadPairing, loadRecentHeartbeats, sendHeartbeat, type HeartbeatEvent, type HeartbeatType, type Pairing } from '@/services/pairing';
 import { getAvatarUrl, uploadProfileAvatar } from '@/services/profile';
 import { loadSharedLocations, loadSharingPreferences, publishCurrentLocation, type LocationUpdate } from '@/services/location';
 import { getMemoryUrl, loadMemories } from '@/services/memories';
@@ -690,49 +690,56 @@ export default function HomeScreen() {
     );
   };
 
-  function sendQuick(type: HeartbeatType, message?: string) {
+  async function sendQuick(type: HeartbeatType, message?: string) {
     if (!coupleId) { router.push(CONNECT_ROUTE); return; }
     const cleanMessage = message?.trim();
     const shortLabel = type === 'custom'
-      ? 'note'
-      : (QUICK_ORBS.find((q) => q.type === type)?.label.replace('\n', ' ') ?? 'moment');
+      ? 'Note'
+      : (QUICK_ORBS.find((q) => q.type === type)?.label.replace('\n', ' ') ?? 'Moment');
 
-    // Instant optimistic UI: haptic + toast + close modal on frame 1!
-    successHaptic();
+    tapHaptic();
     if (type === 'custom') {
-      setCustomNote('');
-      setMomentOpen(false);
-      showToast(`Sent note to ${partnerName ?? 'your partner'}`);
+      setSendingNote(true);
     } else {
-      setSendingType(null);
-      setSentType(type);
-      if (sentTimerRef.current) clearTimeout(sentTimerRef.current);
-      sentTimerRef.current = setTimeout(() => setSentType(null), 1150);
-      showToast(`Sent ${shortLabel} to ${partnerName ?? 'your partner'}`);
+      setSendingType(type);
+      setSentType(null);
+      showToast(`Sending ${shortLabel}…`, true);
     }
 
-    void sendHeartbeat(type, cleanMessage)
-      .then(({ delivery }) => {
-        if (delivery?.suppressed === 'quiet_hours') {
-          showToast(`Saved ${shortLabel} · quiet hours`);
-        } else if (delivery?.delivery_error) {
-          showToast(`Saved ${shortLabel} · push delayed`);
+    try {
+      const { delivery } = await sendHeartbeat(type, cleanMessage);
+      const verdict = describeHeartbeatDelivery(shortLabel, partnerName, delivery);
+      if (verdict.delivered) {
+        successHaptic();
+      } else {
+        warningHaptic();
+      }
+      if (type === 'custom') {
+        setCustomNote('');
+        setMomentOpen(false);
+      } else {
+        setSendingType(null);
+        if (verdict.delivered) {
+          setSentType(type);
+          if (sentTimerRef.current) clearTimeout(sentTimerRef.current);
+          sentTimerRef.current = setTimeout(() => setSentType(null), 1400);
         }
-        return loadRecentHeartbeats(coupleId).catch(() => null);
-      })
-      .then((updated) => {
-        if (updated) setHeartbeats(updated);
-      })
-      .catch((error) => {
-        if (type === 'custom' && cleanMessage) {
-          setCustomNote(cleanMessage);
-          setMomentOpen(true);
-        } else {
-          setSentType(null);
-        }
-        hideToast();
-        Alert.alert('Could not send', error instanceof Error ? error.message : 'Please try again.');
-      });
+      }
+      showToast(verdict.message, false);
+      const updated = await loadRecentHeartbeats(coupleId).catch(() => null);
+      if (updated) setHeartbeats(updated);
+    } catch (error) {
+      warningHaptic();
+      const first = partnerName?.trim().split(' ')[0] || 'partner';
+      showToast(`Not sent to ${first} · check connection`, false);
+      Alert.alert(
+        `Could not send to ${first}`,
+        error instanceof Error ? error.message : 'Check your internet connection and try again.',
+      );
+    } finally {
+      setSendingType(null);
+      setSendingNote(false);
+    }
   }
 
   const triggerDirectSos = useCallback(async () => {

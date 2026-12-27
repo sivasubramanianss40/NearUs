@@ -138,6 +138,49 @@ export async function sendHeartbeat(
   };
 }
 
+export type HeartbeatDelivery = {
+  sent?: number;
+  failed?: number;
+  suppressed?: string;
+  delivery_error?: string;
+  revoked_stale_devices?: number;
+};
+
+export type DeliveryVerdict = {
+  delivered: boolean;
+  message: string;
+};
+
+/**
+ * Turns dispatch-notification's real response into an honest confirmation string
+ * so the user always knows whether their partner's phone actually received the push.
+ */
+export function describeHeartbeatDelivery(
+  label: string,
+  partnerName: string | null | undefined,
+  delivery: HeartbeatDelivery | undefined,
+): DeliveryVerdict {
+  const first = partnerName?.trim().split(' ')[0] || 'partner';
+  if (typeof delivery?.sent === 'number' && delivery.sent > 0) {
+    return { delivered: true, message: `${label} delivered to ${first} ✓` };
+  }
+  switch (delivery?.suppressed) {
+    case 'quiet_hours':
+      return { delivered: false, message: `Saved · ${first} has quiet hours on` };
+    case 'disabled':
+      return { delivered: false, message: `Saved · ${first} turned alerts off` };
+    case 'no_registered_devices':
+      return { delivered: false, message: `Not delivered · no push device on ${first}’s phone` };
+    case 'already_delivered':
+      return { delivered: true, message: `${label} delivered to ${first} ✓` };
+    default:
+      if (delivery?.delivery_error || (typeof delivery?.failed === 'number' && delivery.failed > 0)) {
+        return { delivered: false, message: `Not delivered to ${first} · saved in app` };
+      }
+      return { delivered: false, message: `Not confirmed for ${first} · saved in app` };
+  }
+}
+
 export async function loadRecentHeartbeats(coupleId: string) {
   if (!supabase) throw new Error('Supabase is not configured.');
   const { data, error } = await supabase

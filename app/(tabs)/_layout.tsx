@@ -5,9 +5,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
 import { NavIcon, type NavIconName } from '@/components/ui/NavIcon';
 import { NavbarSnowCap, HomeSnowfallOverlay, emitSnowWind } from '@/components/ui/MomentSnowfall';
-import { sendHeartbeat } from '@/services/pairing';
+import { describeHeartbeatDelivery, sendHeartbeat } from '@/services/pairing';
 import { readCachedAccount } from '@/services/sessionCache';
-import { successHaptic, tapHaptic } from '@/services/haptics';
+import { successHaptic, tapHaptic, warningHaptic } from '@/services/haptics';
 import { Alert } from '@/services/alert';
 import { colors, elevation, fontFamily } from '@/theme/tokens';
 
@@ -68,11 +68,14 @@ function CenterHeartButton({ onNotify }: { onNotify: (msg: string, sticky?: bool
     pulse.start();
     onNotify('Sending…', true);
     try {
-      await sendHeartbeat('thinking_of_you');
-      successHaptic();
-      onNotify(`Sent to ${cached.partnerName?.trim().split(' ')[0] ?? 'your partner'}`);
+      const { delivery } = await sendHeartbeat('thinking_of_you');
+      const verdict = describeHeartbeatDelivery('Thinking of you', cached.partnerName, delivery);
+      if (verdict.delivered) successHaptic();
+      else warningHaptic();
+      onNotify(verdict.message);
     } catch (error) {
-      onNotify('');
+      warningHaptic();
+      onNotify(`Not sent · check connection`);
       Alert.alert('Could not send', error instanceof Error ? error.message : 'Please try again.');
     } finally {
       pulse.stop();

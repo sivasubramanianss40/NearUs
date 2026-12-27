@@ -11,6 +11,7 @@ import { supabase, uniqueChannelName } from '@/services/supabase';
 import {
   acceptInvitation,
   createInvitation,
+  describeHeartbeatDelivery,
   endPairing,
   loadPairing,
   loadRecentHeartbeats,
@@ -36,7 +37,7 @@ import {
   writeCachedAccount,
 } from '@/services/sessionCache';
 import { unregisterPushDevice } from '@/services/notifications';
-import { successHaptic, tapHaptic } from '@/services/haptics';
+import { successHaptic, tapHaptic, warningHaptic } from '@/services/haptics';
 import { InviteQrCard } from '@/components/InviteQrCard';
 import { QrScannerModal } from '@/components/QrScannerModal';
 import { FocusInput, ModernRefreshScroll, PairingBond, ScalePressable } from '@/components/ui/UiBundle';
@@ -241,12 +242,22 @@ export default function ConnectScreen() {
     tapHaptic();
     setSending(true);
     try {
-      await sendHeartbeat(type, text?.trim());
-      successHaptic();
+      const { delivery } = await sendHeartbeat(type, text?.trim());
+      const label = type === 'custom'
+        ? 'Note'
+        : (QUICK_PINGS.find((p) => p.type === type)?.label ?? 'Moment');
+      const verdict = describeHeartbeatDelivery(label, partnerName, delivery);
+      if (verdict.delivered) {
+        successHaptic();
+      } else {
+        warningHaptic();
+        Alert.alert('Delivery update', verdict.message);
+      }
       if (type === 'custom') setQuickNote('');
       const updated = await loadRecentHeartbeats(coupleId).catch(() => null);
       if (updated) setHeartbeats(updated);
     } catch (error) {
+      warningHaptic();
       Alert.alert('Could not send', error instanceof Error ? error.message : 'Please try again.');
     } finally {
       setSending(false);
