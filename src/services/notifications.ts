@@ -444,6 +444,25 @@ async function dispatchNotification(
   const { data, error } = await supabase.functions.invoke('dispatch-notification', {
     body: { kind, event_id: eventId },
   });
-  if (error) throw error;
+  if (error) {
+    // Surface the real JSON { error } body from Supabase FunctionsHttpError
+    // instead of the generic "Edge Function returned a non-2xx status code".
+    const ctx = (error as { context?: unknown }).context;
+    if (ctx && typeof (ctx as Response).clone === 'function') {
+      let serverMsg: string | null = null;
+      try {
+        const body = await (ctx as Response).clone().json() as { error?: unknown; message?: unknown };
+        serverMsg = typeof body?.error === 'string'
+          ? body.error
+          : typeof body?.message === 'string'
+            ? body.message
+            : null;
+      } catch {
+        serverMsg = null;
+      }
+      if (serverMsg) throw new Error(serverMsg);
+    }
+    throw error;
+  }
   return data as { sent?: number; failed?: number; suppressed?: string };
 }

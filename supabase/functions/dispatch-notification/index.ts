@@ -437,20 +437,22 @@ Deno.serve(async (request) => {
       signal: AbortSignal.timeout(10_000),
     });
   } catch {
-    const retryAt = new Date(Date.now() + 60_000).toISOString();
-    await admin.from('notification_deliveries').upsert(
-      messages.map((msg) => ({
-        source_type: body.kind,
-        source_id: sourceId,
-        recipient_id: recipient,
-        push_token: msg.to,
-        status: 'failed',
-        error_message: 'Push provider unreachable',
-        attempts: 1,
-        next_retry_at: retryAt,
-      })),
-      { onConflict: 'source_type,source_id,push_token' },
-    );
+    if (!isSafetyAction) {
+      const retryAt = new Date(Date.now() + 60_000).toISOString();
+      await admin.from('notification_deliveries').upsert(
+        messages.map((msg) => ({
+          source_type: body.kind,
+          source_id: sourceId,
+          recipient_id: recipient,
+          push_token: msg.to,
+          status: 'failed',
+          error_message: 'Push provider unreachable',
+          attempts: 1,
+          next_retry_at: retryAt,
+        })),
+        { onConflict: 'source_type,source_id,push_token' },
+      );
+    }
     return response(
       createdByRequest ? { sent: 0, failed: messages.length, delivery_error: 'Push provider could not be reached' } : { error: 'Push provider could not be reached' },
       createdByRequest ? 200 : 502,
@@ -472,6 +474,7 @@ Deno.serve(async (request) => {
     const retryAt = new Date(Date.now() + 60_000).toISOString();
     runInBackground(
       (async () => {
+        if (isSafetyAction) return;
         const { error: upsertErr } = await admin.from('notification_deliveries').upsert(
           messages.map((msg) => ({
             source_type: body.kind,
