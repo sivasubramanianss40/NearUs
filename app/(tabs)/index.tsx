@@ -181,6 +181,9 @@ export default function HomeScreen() {
   const sosActivatingRef = useRef(false);
   const locSyncRef = useRef(false);
   const didMountRef = useRef(false);
+  const partnerAvatarPathRef = useRef<string | null>(null);
+  const partnerAvatarUrlRef = useRef<string | null>(null);
+  partnerAvatarUrlRef.current = partnerAvatarUrl;
   const cacheRef = useRef<CachedAccountState | null>(null);
   const [sosHolding, setSosHolding] = useState(false);
 
@@ -312,7 +315,15 @@ export default function HomeScreen() {
       setPairingRow(currentPairing?.pairing ?? null);
       setPartnerId(pId);
       setPartnerName(currentPairing?.partner.display_name ?? null);
-      setPartnerAvatarUrl(pAv);
+      const nextPartnerPath = currentPairing?.partner.avatar_url ?? null;
+      if (
+        !partnerAvatarUrlRef.current ||
+        !nextPartnerPath ||
+        partnerAvatarPathRef.current !== nextPartnerPath
+      ) {
+        partnerAvatarPathRef.current = nextPartnerPath;
+        setPartnerAvatarUrl(pAv);
+      }
       setHeartbeats(recent);
       setMemoryCount(memRows.length);
       setMemoryThumbs(thumbs);
@@ -422,7 +433,13 @@ export default function HomeScreen() {
             .then(async ({ data }) => {
               if (!data) return;
               setPartnerName(data.display_name);
-              const nextAv = await getAvatarUrl(data.avatar_url).catch(() => null);
+              const nextPath = data.avatar_url ?? null;
+              // Skip re-setting the same photo URL on tab focus so Android Fresco never flashes/reloads it.
+              if (partnerAvatarPathRef.current === nextPath && partnerAvatarUrlRef.current) {
+                return;
+              }
+              const nextAv = await getAvatarUrl(nextPath).catch(() => null);
+              partnerAvatarPathRef.current = nextPath;
               setPartnerAvatarUrl(nextAv);
               if (cacheRef.current) {
                 const updated: CachedAccountState = {
@@ -560,8 +577,11 @@ export default function HomeScreen() {
         const nextRow = payload.new as { display_name?: string; avatar_url?: string | null };
         if (nextRow.display_name) setPartnerName(nextRow.display_name);
         if ('avatar_url' in nextRow) {
-          void getAvatarUrl(nextRow.avatar_url)
+          const nextPath = nextRow.avatar_url ?? null;
+          if (partnerAvatarPathRef.current === nextPath && partnerAvatarUrlRef.current) return;
+          void getAvatarUrl(nextPath)
             .then((nextAv) => {
+              partnerAvatarPathRef.current = nextPath;
               setPartnerAvatarUrl(nextAv);
               if (cacheRef.current) {
                 const updated: CachedAccountState = {
@@ -953,7 +973,13 @@ export default function HomeScreen() {
           style={[styles.heroFull, { paddingTop: topSafePad, minHeight: heroMinHeight }]}
           onLayout={(e) => {
             const { width: lw, height: lh } = e.nativeEvent.layout;
-            if (lw > 0 && lh > 0) setHeroBox({ w: lw, h: lh });
+            if (lw > 0 && lh > 0) {
+              setHeroBox((prev) =>
+                Math.abs(prev.w - lw) > 1 || Math.abs(prev.h - lh) > 1
+                  ? { w: lw, h: lh }
+                  : prev,
+              );
+            }
           }}
         >
           {partnerPhoto ? (
@@ -967,6 +993,7 @@ export default function HomeScreen() {
                 source={{ uri: partnerPhoto }}
                 style={topAnchoredStyle}
                 resizeMode="cover"
+                fadeDuration={0}
                 onLoad={(e) => {
                   const src = e.nativeEvent.source;
                   if (src?.width && src?.height) {
@@ -980,6 +1007,7 @@ export default function HomeScreen() {
                 onError={() => {
                   // If a cached signed URL expired (>1h), drop it so fallback or refresh takes over cleanly.
                   if (partnerAvatarUrl && partnerPhoto === partnerAvatarUrl) {
+                    partnerAvatarPathRef.current = null;
                     setPartnerAvatarUrl(null);
                   }
                 }}
