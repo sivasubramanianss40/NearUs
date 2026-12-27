@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -48,6 +49,7 @@ export default function SignInScreen() {
     try {
       const { error } = await supabase.auth.signInWithPassword({ email: normalizedEmail, password });
       if (error) return Alert.alert('Could not sign in', error.message);
+      Keyboard.dismiss();
       void logSecurityEvent('sign_in');
       router.replace(inviteParam ? { pathname: '/(tabs)', params: { invite: inviteParam } } : '/(tabs)');
     } catch (error) {

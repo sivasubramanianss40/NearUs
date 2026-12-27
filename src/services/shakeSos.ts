@@ -15,7 +15,8 @@ function getNativeModule(): NativeShakeModule | null {
   if (Platform.OS !== 'android') return null;
   if (cachedMod !== undefined) return cachedMod;
   try {
-    cachedMod = requireNativeModule<NativeShakeModule>('NearUsWidget');
+    const mod = requireNativeModule<NativeShakeModule>('NearUsWidget');
+    cachedMod = typeof mod.setShakeSosEnabled === 'function' ? mod : null;
   } catch {
     cachedMod = null;
   }
@@ -52,14 +53,18 @@ export async function syncShakeSosSetting(): Promise<boolean> {
 export function subscribeShakeSos(onShake: () => void): () => void {
   const mod = getNativeModule();
   if (!mod || typeof mod.addListener !== 'function') return () => undefined;
-  const sub = mod.addListener('onShakeSos', () => {
-    onShake();
-  });
-  return () => {
-    try {
-      sub.remove();
-    } catch {
-      // Ignore cleanup errors.
-    }
-  };
+  try {
+    const sub = mod.addListener('onShakeSos', () => {
+      onShake();
+    });
+    return () => {
+      try {
+        sub.remove();
+      } catch {
+        // Ignore cleanup errors.
+      }
+    };
+  } catch {
+    return () => undefined;
+  }
 }

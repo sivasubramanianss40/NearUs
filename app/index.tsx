@@ -1,6 +1,6 @@
 import { Redirect, type Href } from 'expo-router';
 import { useEffect, useState } from 'react';
-import { View } from 'react-native';
+import { ActivityIndicator, View } from 'react-native';
 import { supabase } from '@/services/supabase';
 import { readCachedAccount } from '@/services/sessionCache';
 import { colors } from '@/theme/tokens';
@@ -30,6 +30,13 @@ export default function Index() {
       }
     };
 
+    const timeout = setTimeout(() => {
+      if (!active) return;
+      void readCachedAccount().then((cached) => {
+        if (active) setResolvedRoute((prev) => prev ?? (cached ? HOME_ROUTE : WELCOME_ROUTE));
+      });
+    }, 3500);
+
     void resolve();
     const { data: listener } = supabase.auth.onAuthStateChange((event, session) => {
       if (!active) return;
@@ -38,12 +45,17 @@ export default function Index() {
     });
     return () => {
       active = false;
+      clearTimeout(timeout);
       listener.subscription.unsubscribe();
     };
   }, []);
 
   if (!resolvedRoute) {
-    return <View style={{ flex: 1, backgroundColor: colors.background }} />;
+    return (
+      <View style={{ flex: 1, backgroundColor: colors.background, alignItems: 'center', justifyContent: 'center' }}>
+        <ActivityIndicator color={colors.accent} size="small" />
+      </View>
+    );
   }
   return <Redirect href={resolvedRoute} />;
 }

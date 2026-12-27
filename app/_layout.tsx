@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { AppState, View } from 'react-native';
-import { router, Stack } from 'expo-router';
+import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
+import { router, Stack, type ErrorBoundaryProps } from 'expo-router';
 import { answerCall, callHref, declineCall } from '@/services/calls';
 import { acknowledgeEmergency, startEmergency } from '@/services/emergency';
 import { dispatchEmergencyNotification, NOTIFICATION_ACTIONS, setupNotificationPresentation } from '@/services/notifications';
@@ -155,6 +155,103 @@ async function handleNotificationResponse(response: Notifications.NotificationRe
     }
   }
 }
+
+export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
+  return (
+    <View style={ebStyles.root}>
+      <View style={ebStyles.card}>
+        <Text style={ebStyles.kicker}>NEARUS</Text>
+        <Text style={ebStyles.title}>Something interrupted this screen</Text>
+        <Text style={ebStyles.message} numberOfLines={6}>
+          {error?.message || 'An unexpected error occurred while loading this screen.'}
+        </Text>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => {
+            void retry();
+          }}
+          style={ebStyles.primaryBtn}
+        >
+          <Text style={ebStyles.primaryText}>Try again</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => {
+            router.replace('/(auth)/sign-in');
+          }}
+          style={ebStyles.secondaryBtn}
+        >
+          <Text style={ebStyles.secondaryText}>Back to Sign in</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+const ebStyles = StyleSheet.create({
+  root: {
+    flex: 1,
+    backgroundColor: colors.background,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 24,
+  },
+  card: {
+    width: '100%',
+    maxWidth: 360,
+    backgroundColor: colors.surface,
+    borderRadius: 24,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 22,
+    gap: 12,
+  },
+  kicker: {
+    color: colors.accent,
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 1.2,
+  },
+  title: {
+    color: colors.text,
+    fontSize: 19,
+    fontWeight: '700',
+  },
+  message: {
+    color: colors.textMuted,
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  primaryBtn: {
+    height: 46,
+    borderRadius: 23,
+    backgroundColor: colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 4,
+    overflow: 'hidden',
+  },
+  primaryText: {
+    color: '#061412',
+    fontSize: 14.5,
+    fontWeight: '700',
+  },
+  secondaryBtn: {
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: 'rgba(255, 255, 255, 0.05)',
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  secondaryText: {
+    color: colors.textMuted,
+    fontSize: 14,
+    fontWeight: '500',
+  },
+});
 
 export default function RootLayout() {
   const [bootReady, setBootReady] = useState(() => isBootReady());
