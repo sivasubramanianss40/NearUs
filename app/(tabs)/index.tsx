@@ -619,9 +619,8 @@ export default function HomeScreen() {
     try {
       result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
-        allowsEditing: true,
-        aspect: [1, 1],
-        quality: 0.78,
+        allowsEditing: false,
+        quality: 0.85,
         base64: true,
       });
     } catch (pickerError) {
