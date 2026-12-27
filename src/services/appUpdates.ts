@@ -16,6 +16,8 @@ export type AppRelease = {
 export type UpdateCheckResult = {
   installedVersion: string;
   installedBuild: number;
+  latestApkVersion: string | null;
+  latestApkBuild: number | null;
   otaId: string | null;
   apkUpdate: AppRelease | null;
   otaAvailable: boolean;
@@ -54,6 +56,8 @@ export function getInstalledAppInfo(): {
 export async function checkForAppUpdates(): Promise<UpdateCheckResult> {
   const info = getInstalledAppInfo();
   let apkUpdate: AppRelease | null = null;
+  let latestApkVersion: string | null = null;
+  let latestApkBuild: number | null = null;
   let apkChecked = false;
   let otaAvailable = false;
   let otaChecked = false;
@@ -77,6 +81,10 @@ export async function checkForAppUpdates(): Promise<UpdateCheckResult> {
         return;
       }
       apkChecked = true;
+      if (data && typeof data.version_code === 'number') {
+        latestApkBuild = data.version_code;
+        latestApkVersion = typeof data.version_name === 'string' ? data.version_name : null;
+      }
       if (
         data &&
         typeof data.apk_url === 'string' &&
@@ -107,6 +115,8 @@ export async function checkForAppUpdates(): Promise<UpdateCheckResult> {
   return {
     installedVersion: info.version,
     installedBuild: info.buildCode,
+    latestApkVersion,
+    latestApkBuild,
     otaId: info.otaId,
     apkUpdate,
     otaAvailable,

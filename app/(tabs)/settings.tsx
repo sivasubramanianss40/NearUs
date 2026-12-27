@@ -122,6 +122,7 @@ export default function SettingsScreen() {
   const [batteryUnrestricted, setBatteryUnrestricted] = useState<boolean | null>(null);
   const [updateBusy, setUpdateBusy] = useState(false);
   const [updateNote, setUpdateNote] = useState<string | null>(null);
+  const [updateBadge, setUpdateBadge] = useState<'up_to_date' | 'available' | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -382,6 +383,7 @@ export default function SettingsScreen() {
       const res = await checkForAppUpdates();
       if (res.apkUpdate) {
         const apk = res.apkUpdate;
+        setUpdateBadge('available');
         setUpdateNote(`New build v${apk.version_name} (build ${apk.version_code}) available`);
         successHaptic();
         Alert.alert(
@@ -398,6 +400,7 @@ export default function SettingsScreen() {
         return;
       }
       if (res.otaAvailable) {
+        setUpdateBadge('available');
         setUpdateNote('Quick update available');
         successHaptic();
         Alert.alert(
@@ -431,14 +434,22 @@ export default function SettingsScreen() {
       }
       if (!res.otaChecked && !res.apkChecked) {
         const msg = res.error ?? 'Update checking is unavailable in Expo Go. Use your installed APK.';
+        setUpdateBadge(null);
         setUpdateNote(msg);
         Alert.alert('Update check unavailable', msg);
         return;
       }
       const info = getInstalledAppInfo();
+      const latestText = res.latestApkBuild
+        ? ` (latest published: v${res.latestApkVersion ?? info.version} · build ${res.latestApkBuild})`
+        : '';
+      setUpdateBadge('up_to_date');
       setUpdateNote(`Up to date · ${info.label}`);
       successHaptic();
-      Alert.alert('You’re up to date', `NearUs ${info.label} is the latest version.`);
+      Alert.alert(
+        'You’re up to date',
+        `NearUs ${info.label} is already the latest version${latestText}.`,
+      );
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Could not check for updates.';
       setUpdateNote(msg);
@@ -1216,6 +1227,12 @@ export default function SettingsScreen() {
                       {updateNote ?? getInstalledAppInfo().label}
                     </Text>
                   </View>
+                  {updateBadge ? (
+                    <StatusPill
+                      label={updateBadge === 'available' ? 'UPDATE' : 'UP TO DATE'}
+                      tone="accent"
+                    />
+                  ) : null}
                   <Ionicons name="chevron-forward" size={16} color={colors.textSubtle} />
                 </Pressable>
 
