@@ -987,54 +987,68 @@ export default function HomeScreen() {
               accessibilityRole="button"
               accessibilityLabel="Change greeting photo"
               onPress={handleHeroPhotoMenu}
+              collapsable={false}
               style={StyleSheet.absoluteFill}
             >
-              <Image
-                source={{ uri: partnerPhoto }}
-                style={topAnchoredStyle}
-                resizeMode="cover"
-                fadeDuration={0}
-                onLoad={(e) => {
-                  const src = e.nativeEvent.source;
-                  if (src?.width && src?.height) {
-                    const nextNat = { w: src.width, h: src.height };
-                    setPhotoNat(nextNat);
-                    if (userId) {
-                      void AsyncStorage.setItem(HERO_NAT_KEY(userId), JSON.stringify(nextNat)).catch(() => undefined);
+              <View
+                pointerEvents="none"
+                collapsable={false}
+                renderToHardwareTextureAndroid
+                shouldRasterizeIOS
+                style={StyleSheet.absoluteFill}
+              >
+                <Image
+                  source={{ uri: partnerPhoto }}
+                  style={topAnchoredStyle}
+                  resizeMode="cover"
+                  fadeDuration={0}
+                  onLoad={(e) => {
+                    const src = e.nativeEvent.source;
+                    if (src?.width && src?.height) {
+                      const nextNat = { w: src.width, h: src.height };
+                      setPhotoNat(nextNat);
+                      if (userId) {
+                        void AsyncStorage.setItem(HERO_NAT_KEY(userId), JSON.stringify(nextNat)).catch(() => undefined);
+                      }
                     }
-                  }
-                }}
-                onError={() => {
-                  // If a cached signed URL expired (>1h), drop it so fallback or refresh takes over cleanly.
-                  if (partnerAvatarUrl && partnerPhoto === partnerAvatarUrl) {
-                    partnerAvatarPathRef.current = null;
-                    setPartnerAvatarUrl(null);
-                  }
-                }}
-              />
-              <Svg style={StyleSheet.absoluteFill} width="100%" height="100%" pointerEvents="none">
-                <Defs>
-                  <LinearGradient id="heroLeftFade" x1="0%" y1="50%" x2="72%" y2="50%">
-                    <Stop offset="0%" stopColor={greetingVeil.leftColor} stopOpacity="0.92" />
-                    <Stop offset="40%" stopColor={greetingVeil.leftColor} stopOpacity="0.62" />
-                    <Stop offset="76%" stopColor={greetingVeil.leftColor} stopOpacity="0.14" />
-                    <Stop offset="100%" stopColor={greetingVeil.leftColor} stopOpacity="0" />
-                  </LinearGradient>
-                  <LinearGradient id="heroTopFade" x1="50%" y1="0%" x2="50%" y2="30%">
-                    <Stop offset="0%" stopColor={greetingVeil.topColor} stopOpacity="0.58" />
-                    <Stop offset="65%" stopColor={greetingVeil.topColor} stopOpacity="0.20" />
-                    <Stop offset="100%" stopColor={greetingVeil.topColor} stopOpacity="0" />
-                  </LinearGradient>
-                  <LinearGradient id="heroBottomFade" x1="50%" y1="56%" x2="50%" y2="100%">
-                    <Stop offset="0%" stopColor={greetingVeil.bottomStart} stopOpacity="0" />
-                    <Stop offset="68%" stopColor={greetingVeil.bottomStart} stopOpacity="0.72" />
-                    <Stop offset="100%" stopColor={greetingVeil.bottomEnd} stopOpacity="1" />
-                  </LinearGradient>
-                </Defs>
-                <Rect x="0" y="0" width="100%" height="100%" fill="url(#heroLeftFade)" />
-                <Rect x="0" y="0" width="100%" height="100%" fill="url(#heroTopFade)" />
-                <Rect x="0" y="0" width="100%" height="100%" fill="url(#heroBottomFade)" />
-              </Svg>
+                  }}
+                  onError={() => {
+                    // If a cached signed URL expired (>1h), drop it so fallback or refresh takes over cleanly.
+                    if (partnerAvatarUrl && partnerPhoto === partnerAvatarUrl) {
+                      partnerAvatarPathRef.current = null;
+                      setPartnerAvatarUrl(null);
+                    }
+                  }}
+                />
+                <Svg
+                  style={StyleSheet.absoluteFill}
+                  width={heroBox.w}
+                  height={heroBox.h}
+                  pointerEvents="none"
+                >
+                  <Defs>
+                    <LinearGradient id="heroLeftFade" x1="0%" y1="50%" x2="72%" y2="50%">
+                      <Stop offset="0%" stopColor={greetingVeil.leftColor} stopOpacity="0.92" />
+                      <Stop offset="40%" stopColor={greetingVeil.leftColor} stopOpacity="0.62" />
+                      <Stop offset="76%" stopColor={greetingVeil.leftColor} stopOpacity="0.14" />
+                      <Stop offset="100%" stopColor={greetingVeil.leftColor} stopOpacity="0" />
+                    </LinearGradient>
+                    <LinearGradient id="heroTopFade" x1="50%" y1="0%" x2="50%" y2="30%">
+                      <Stop offset="0%" stopColor={greetingVeil.topColor} stopOpacity="0.58" />
+                      <Stop offset="65%" stopColor={greetingVeil.topColor} stopOpacity="0.20" />
+                      <Stop offset="100%" stopColor={greetingVeil.topColor} stopOpacity="0" />
+                    </LinearGradient>
+                    <LinearGradient id="heroBottomFade" x1="50%" y1="56%" x2="50%" y2="100%">
+                      <Stop offset="0%" stopColor={greetingVeil.bottomStart} stopOpacity="0" />
+                      <Stop offset="68%" stopColor={greetingVeil.bottomStart} stopOpacity="0.72" />
+                      <Stop offset="100%" stopColor={greetingVeil.bottomEnd} stopOpacity="1" />
+                    </LinearGradient>
+                  </Defs>
+                  <Rect x={0} y={0} width={heroBox.w} height={heroBox.h} fill="url(#heroLeftFade)" />
+                  <Rect x={0} y={0} width={heroBox.w} height={heroBox.h} fill="url(#heroTopFade)" />
+                  <Rect x={0} y={0} width={heroBox.w} height={heroBox.h} fill="url(#heroBottomFade)" />
+                </Svg>
+              </View>
             </Pressable>
           ) : null}
 
