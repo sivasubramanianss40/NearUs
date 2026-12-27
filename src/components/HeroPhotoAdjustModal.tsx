@@ -67,6 +67,7 @@ type Props = {
   visible: boolean;
   uri: string;
   initialAdjust: HeroPhotoAdjust;
+  initialPhotoNat?: { w: number; h: number } | null;
   previewHeight: number;
   greetingText: string;
   firstName: string;
@@ -78,6 +79,7 @@ export function HeroPhotoAdjustModal({
   visible,
   uri,
   initialAdjust,
+  initialPhotoNat = null,
   previewHeight,
   greetingText,
   firstName,
@@ -85,24 +87,31 @@ export function HeroPhotoAdjustModal({
   onSave,
 }: Props) {
   const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
   const [adjust, setAdjust] = useState<HeroPhotoAdjust>(initialAdjust);
-  const [photoNat, setPhotoNat] = useState<{ w: number; h: number } | null>(null);
+  const [photoNat, setPhotoNat] = useState<{ w: number; h: number } | null>(initialPhotoNat);
 
   const previewW = width;
-  const previewH = Math.max(280, Math.min(previewHeight, 420));
+  // Match Home's actual heroBox height pixel-for-pixel so saved framing is exact.
+  const previewH = Math.max(280, Math.min(previewHeight, Math.round(height * 0.64)));
 
   const adjustRef = useRef(adjust);
   const photoNatRef = useRef(photoNat);
-  const dragStartRef = useRef<{ panX: number; panY: number; zoom: number } | null>(null);
+  const previewHRef = useRef(previewH);
+  const dragStartRef = useRef<{ panX: number; panY: number; zoom: number; dx: number; dy: number } | null>(null);
   const pinchStartRef = useRef<{ dist: number; zoom: number } | null>(null);
+  const wasPinchingRef = useRef(false);
 
   adjustRef.current = adjust;
   photoNatRef.current = photoNat;
+  previewHRef.current = previewH;
 
   useEffect(() => {
-    if (visible) setAdjust(initialAdjust);
-  }, [visible, initialAdjust]);
+    if (visible) {
+      setAdjust(initialAdjust);
+      if (initialPhotoNat?.w && initialPhotoNat?.h) setPhotoNat(initialPhotoNat);
+    }
+  }, [visible, initialAdjust, initialPhotoNat]);
 
   const panResponder = useRef(
     PanResponder.create({
@@ -111,7 +120,8 @@ export function HeroPhotoAdjustModal({
       onPanResponderTerminationRequest: () => false,
       onPanResponderGrant: (evt) => {
         const cur = adjustRef.current;
-        dragStartRef.current = { panX: cur.panX, panY: cur.panY, zoom: cur.zoom };
+        dragStartRef.current = { panX: cur.panX, panY: cur.panY, zoom: cur.zoom, dx: 0, dy: 0 };
+        wasPinchingRef.current = evt.nativeEvent.touches.length >= 2;
         if (evt.nativeEvent.touches.length >= 2) {
           pinchStartRef.current = { dist: touchDist(evt.nativeEvent.touches), zoom: cur.zoom };
         } else {
@@ -121,10 +131,10 @@ export function HeroPhotoAdjustModal({
       onPanResponderMove: (evt, gs) => {
         const touches = evt.nativeEvent.touches;
         const nat = photoNatRef.current;
-        const start = dragStartRef.current;
-        if (!start) return;
+        const curH = previewHRef.current;
 
         if (touches.length >= 2) {
+          wasPinchingRef.current = true;
           const d = touchDist(touches);
           if (!pinchStartRef.current || pinchStartRef.current.dist <= 0) {
             pinchStartRef.current = { dist: d, zoom: adjustRef.current.zoom };
@@ -135,18 +145,31 @@ export function HeroPhotoAdjustModal({
           return;
         }
 
+        // Re-anchor drag origin cleanly after a pinch so lifting one finger never snaps the photo.
+        if (wasPinchingRef.current || !dragStartRef.current) {
+          wasPinchingRef.current = false;
+          pinchStartRef.current = null;
+          const cur = adjustRef.current;
+          dragStartRef.current = { panX: cur.panX, panY: cur.panY, zoom: cur.zoom, dx: gs.dx, dy: gs.dy };
+          return;
+        }
+
+        const start = dragStartRef.current;
         const cur = adjustRef.current;
-        const baseScale = nat ? Math.max(previewW / nat.w, previewH / nat.h) : 1;
+        const baseScale = nat ? Math.max(previewW / nat.w, curH / nat.h) : 1;
         const dispW = nat ? nat.w * baseScale * cur.zoom : previewW;
-        const dispH = nat ? nat.h * baseScale * cur.zoom : previewH;
-        const extraX = Math.max(1, dispW - previewW);
-        const extraY = Math.max(1, dispH - previewH);
+        const dispH = nat ? nat.h * baseScale * cur.zoom : curH;
+        const extraX = Math.max(0, dispW - previewW);
+        const extraY = Math.max(0, dispH - curH);
+
+        const moveX = gs.dx - start.dx;
+        const moveY = gs.dy - start.dy;
 
         const nextPanX = extraX > 1
-          ? Math.max(-1, Math.min(1, start.panX + (gs.dx / (extraX / 2))))
+          ? Math.max(-1, Math.min(1, start.panX + moveX / (extraX / 2)))
           : 0;
         const nextPanY = extraY > 1
-          ? Math.max(0, Math.min(1, start.panY - (gs.dy / extraY)))
+          ? Math.max(0, Math.min(1, start.panY - moveY / extraY))
           : 0;
 
         setAdjust((prev) => ({ ...prev, panX: nextPanX, panY: nextPanY }));
@@ -154,10 +177,12 @@ export function HeroPhotoAdjustModal({
       onPanResponderRelease: () => {
         dragStartRef.current = null;
         pinchStartRef.current = null;
+        wasPinchingRef.current = false;
       },
       onPanResponderTerminate: () => {
         dragStartRef.current = null;
         pinchStartRef.current = null;
+        wasPinchingRef.current = false;
       },
     }),
   ).current;

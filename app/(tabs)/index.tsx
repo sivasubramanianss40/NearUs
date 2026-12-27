@@ -1321,6 +1321,7 @@ export default function HomeScreen() {
           visible={adjustOpen}
           uri={partnerPhoto}
           initialAdjust={heroAdjust}
+          initialPhotoNat={photoNat}
           previewHeight={heroBox.h}
           greetingText={getTimeGreeting()}
           firstName={firstName}
