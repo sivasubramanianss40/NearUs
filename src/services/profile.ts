@@ -1,6 +1,7 @@
 import * as Crypto from 'expo-crypto';
 import { supabase } from '@/services/supabase';
 import { logSecurityEvent } from '@/services/security';
+import { compressImageUnder1MB } from '@/utils/compressImage';
 import { resolveImageMeta, uploadImageToBucket, type UploadImageAsset } from '@/utils/imageUpload';
 import { getCachedSignedUrl, invalidateSignedUrl, setCachedSignedUrl } from '@/utils/signedUrlCache';
 
@@ -25,10 +26,11 @@ export async function uploadProfileAvatar(
   asset: UploadImageAsset,
 ): Promise<string> {
   if (!supabase) throw new Error('Supabase is not configured.');
-  const { extension } = resolveImageMeta(asset);
+  const optimized = await compressImageUnder1MB(asset);
+  const { extension } = resolveImageMeta(optimized);
   const nextPath = `${userId}/${Crypto.randomUUID()}.${extension}`;
 
-  await uploadImageToBucket('avatars', nextPath, asset, MAX_AVATAR_BYTES, '5 MB');
+  await uploadImageToBucket('avatars', nextPath, optimized, MAX_AVATAR_BYTES, '5 MB');
 
   const { error: profileError } = await supabase.from('profiles').update({ avatar_url: nextPath }).eq('id', userId);
   if (profileError) {

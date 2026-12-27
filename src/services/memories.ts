@@ -2,6 +2,7 @@ import * as Crypto from 'expo-crypto';
 import { supabase } from '@/services/supabase';
 import { sendHeartbeat } from '@/services/pairing';
 import { decryptForCouple, encryptForCouple, getCoupleE2EEKey, isEncryptedPayload } from '@/services/e2ee';
+import { compressImageUnder1MB } from '@/utils/compressImage';
 import { resolveImageMeta, uploadImageToBucket, type UploadImageAsset } from '@/utils/imageUpload';
 import { getCachedSignedUrl, invalidateSignedUrl, setCachedSignedUrl } from '@/utils/signedUrlCache';
 
@@ -44,9 +45,10 @@ export async function saveMemory(
   if (!supabase) throw new Error('Supabase is not configured.');
   let path: string | null = null;
   if (asset) {
-    const { extension } = resolveImageMeta(asset);
+    const optimized = await compressImageUnder1MB(asset);
+    const { extension } = resolveImageMeta(optimized);
     path = `${coupleId}/${userId}/${Crypto.randomUUID()}.${extension}`;
-    await uploadImageToBucket('memories', path, asset, MAX_IMAGE_BYTES, '10 MB');
+    await uploadImageToBucket('memories', path, optimized, MAX_IMAGE_BYTES, '10 MB');
   }
   const cleanCaption = caption.trim();
   const hasE2EE = Boolean(await getCoupleE2EEKey(coupleId));

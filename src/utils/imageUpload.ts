@@ -8,6 +8,8 @@ export type UploadImageAsset = {
   fileName?: string | null;
   mimeType?: string | null;
   fileSize?: number | null;
+  width?: number | null;
+  height?: number | null;
 };
 
 const B64_LOOKUP = new Uint8Array(256);
