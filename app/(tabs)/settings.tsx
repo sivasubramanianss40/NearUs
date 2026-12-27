@@ -150,7 +150,7 @@ export default function SettingsScreen() {
           if (snap.preferences) applyPreferences({ ...defaults, ...snap.preferences });
           if (snap.livePrefs) setLivePrefs({ ...defaultLiveCheckinPreferences, ...snap.livePrefs });
           if (Array.isArray(snap.contacts)) setContacts(snap.contacts);
-          if (Array.isArray(snap.devices)) setDevices(snap.devices);
+          if (Array.isArray(snap.devices)) setDevices(snap.devices.filter((d) => !d.revoked_at));
           if (active) setLoading(false);
         }
       } catch {
@@ -175,7 +175,7 @@ export default function SettingsScreen() {
       const [prefResult, contactResult, deviceResult, logRows, historyRows, loadedLivePrefs, pairRes] = await Promise.all([
         supabase.from('notification_preferences').select('heartbeat_enabled,emergency_enabled,quiet_hours_enabled,quiet_hours_start,quiet_hours_end,timezone').eq('user_id', user.id).maybeSingle(),
         supabase.from('emergency_contacts').select('id,contact_name,contact_phone,priority').eq('user_id', user.id).order('priority'),
-        supabase.from('device_sessions').select('id,device_label,last_seen_at,revoked_at').eq('user_id', user.id).order('last_seen_at', { ascending: false }),
+        supabase.from('device_sessions').select('id,device_label,last_seen_at,revoked_at').eq('user_id', user.id).is('revoked_at', null).order('last_seen_at', { ascending: false }),
         loadSecurityEvents(12).catch(() => [] as SecurityEvent[]),
         loadPairingHistory().catch(() => [] as PairingHistoryRow[]),
         loadMyLiveCheckinPreferences(user.id).catch(() => defaultLiveCheckinPreferences),
@@ -423,7 +423,21 @@ export default function SettingsScreen() {
         await SecureStore.deleteItemAsync(DEVICE_SESSION_ID).catch(() => undefined);
         setCurrentDeviceId(null);
       }
-      setDevices((current) => current.map((row) => row.id === device.id ? { ...row, revoked_at: new Date().toISOString() } : row));
+      setDevices((current) => {
+        const next = current.filter((row) => row.id !== device.id);
+        if (userId) {
+          void AsyncStorage.setItem(
+            SETTINGS_CACHE_KEY(userId),
+            JSON.stringify({
+              preferences: preferencesRef.current,
+              livePrefs,
+              contacts,
+              devices: next,
+            } satisfies SettingsSnapshot),
+          ).catch(() => undefined);
+        }
+        return next;
+      });
       void logSecurityEvent('device_revoked', { label: device.device_label });
     }
   }
