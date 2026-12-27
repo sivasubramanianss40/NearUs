@@ -1025,31 +1025,35 @@ export default function SettingsScreen() {
               Enter the exact same secret passphrase on both phones. It derives a 256-bit key locally in hardware storage and is never sent to Supabase or LiveKit.
             </Text>
 
-            <FocusInput
-              value={e2eePassphrase}
-              onChangeText={setE2EEPassphrase}
-              icon="key-outline"
-              autoCapitalize="characters"
-              autoCorrect={false}
-              maxLength={64}
-              placeholder="e.g. XXXX-XXXX-XXXX"
-              accessibilityLabel="Shared E2EE passphrase"
-            />
+            <View style={styles.e2eeInputGroup}>
+              <View style={styles.e2eeLabelRow}>
+                <Text style={styles.e2eeInputLabel}>SHARED KEY</Text>
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={e2eeBusy}
+                  onPress={() => {
+                    tapHaptic();
+                    setE2EEPassphrase(generateCouplePassphrase());
+                  }}
+                  hitSlop={8}
+                  style={styles.generateBtn}
+                >
+                  <Text style={styles.generateText}>Generate random key</Text>
+                </Pressable>
+              </View>
+              <FocusInput
+                value={e2eePassphrase}
+                onChangeText={setE2EEPassphrase}
+                icon="key-outline"
+                autoCapitalize="characters"
+                autoCorrect={false}
+                maxLength={64}
+                placeholder="XXXX-XXXX-XXXX"
+                accessibilityLabel="Shared E2EE passphrase"
+              />
+            </View>
 
-            <Pressable
-              accessibilityRole="button"
-              disabled={e2eeBusy}
-              onPress={() => {
-                tapHaptic();
-                setE2EEPassphrase(generateCouplePassphrase());
-              }}
-              style={styles.generateRow}
-            >
-              <Ionicons name="sparkles-outline" size={15} color={colors.accent} />
-              <Text style={styles.generateText}>Generate random key</Text>
-            </Pressable>
-
-            <View style={styles.formActions}>
+            <View style={styles.modalActions}>
               <ScalePressable
                 accessibilityRole="button"
                 disabled={e2eeBusy}
@@ -1382,7 +1386,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.border,
     padding: 20,
-    gap: 14,
+    gap: 16,
   },
   modalHeader: {
     flexDirection: 'row',
@@ -1416,13 +1420,33 @@ const styles = StyleSheet.create({
     fontSize: 13,
     lineHeight: 19,
   },
-  generateRow: {
+  modalActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    alignSelf: 'flex-start',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
+    gap: 10,
+    marginTop: 2,
+  },
+  e2eeInputGroup: {
+    gap: 8,
+  },
+  e2eeLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 2,
+  },
+  e2eeInputLabel: {
+    fontFamily: fontFamily.medium,
+    color: colors.textSubtle,
+    fontSize: 11,
+    fontWeight: '600',
+    letterSpacing: 1,
+  },
+  generateBtn: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 11,
+    paddingVertical: 5,
     borderRadius: 999,
     backgroundColor: colors.accentSoft,
     borderWidth: 1,
@@ -1432,8 +1456,9 @@ const styles = StyleSheet.create({
   generateText: {
     fontFamily: fontFamily.medium,
     color: colors.accent,
-    fontSize: 12.5,
+    fontSize: 12,
     fontWeight: '600',
+    includeFontPadding: false,
   },
   removeKeyBtn: {
     alignSelf: 'center',
