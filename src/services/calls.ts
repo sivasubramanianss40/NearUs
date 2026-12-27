@@ -94,10 +94,42 @@ export async function retryCallNotification(callId: string): Promise<CallDeliver
   }
 }
 
+function toCallError(err: unknown, fallback: string): Error {
+  if (err instanceof Error && err.message) return err;
+  if (err && typeof err === 'object' && 'message' in err) {
+    const msg = String((err as { message?: unknown }).message ?? '').trim();
+    if (msg) return new Error(msg);
+  }
+  return new Error(fallback);
+}
+
 export async function startCall(type: CallType): Promise<string> {
   if (!supabase) throw new Error('Supabase is not configured.');
-  const { data: callId, error } = await supabase.rpc('start_call', { kind: type });
-  if (error) throw error;
+  let { data: callId, error } = await supabase.rpc('start_call', { kind: type });
+
+  // If a previous crashed/abandoned call row is stuck as ringing/active, clear it once and retry cleanly.
+  if (error && /already in progress/i.test(error.message ?? '')) {
+    try {
+      const { data: stuck } = await supabase
+        .from('call_sessions')
+        .select('id,status')
+        .in('status', ['ringing', 'active'])
+        .order('started_at', { ascending: false })
+        .limit(5);
+      if (stuck && stuck.length > 0) {
+        await Promise.allSettled(
+          stuck.map((row) => supabase!.rpc('end_call', { target_call_id: row.id })),
+        );
+        const retry = await supabase.rpc('start_call', { kind: type });
+        callId = retry.data;
+        error = retry.error;
+      }
+    } catch {
+      // Fall through to surface the real error message.
+    }
+  }
+
+  if (error) throw toCallError(error, 'Could not start call.');
   if (typeof callId !== 'string') throw new Error('The server did not return a call ID.');
   emitDeliveryStatus(callId, { state: 'sending' });
   // Fire push dispatch & security audit log in background so the call screen opens INSTANTLY.
@@ -109,19 +141,19 @@ export async function startCall(type: CallType): Promise<string> {
 export async function answerCall(callId: string) {
   if (!supabase) throw new Error('Supabase is not configured.');
   const { error } = await supabase.rpc('answer_call', { target_call_id: callId });
-  if (error) throw error;
+  if (error) throw toCallError(error, 'Could not answer call.');
 }
 
 export async function declineCall(callId: string) {
   if (!supabase) throw new Error('Supabase is not configured.');
   const { error } = await supabase.rpc('decline_call', { target_call_id: callId });
-  if (error) throw error;
+  if (error) throw toCallError(error, 'Could not decline call.');
 }
 
 export async function endCall(callId: string) {
   if (!supabase) throw new Error('Supabase is not configured.');
   const { error } = await supabase.rpc('end_call', { target_call_id: callId });
-  if (error) throw error;
+  if (error) throw toCallError(error, 'Could not end call.');
 }
 
 export async function loadCall(callId: string): Promise<CallSession | null> {
@@ -131,7 +163,7 @@ export async function loadCall(callId: string): Promise<CallSession | null> {
     .select('id,couple_id,caller_id,callee_id,call_type,room_name,status,started_at,answered_at,ended_at')
     .eq('id', callId)
     .maybeSingle();
-  if (error) throw error;
+  if (error) throw toCallError(error, 'Could not load call.');
   return data as CallSession | null;
 }
 
