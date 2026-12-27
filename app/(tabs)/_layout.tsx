@@ -375,11 +375,8 @@ export default function TabsLayout() {
           lazy: false,
           freezeOnBlur: false,
           sceneStyle: { backgroundColor: colors.background },
-          animation: 'fade',
-          transitionSpec: {
-            animation: 'timing',
-            config: { duration: 160, easing: Easing.inOut(Easing.ease) },
-          },
+          // Instant switch avoids Android opacity-transition flicker on <Svg><LinearGradient>.
+          animation: 'none',
         }}
       >
         <Tabs.Screen name="index" />
