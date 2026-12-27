@@ -15,6 +15,7 @@ import { sendHeartbeat } from '@/services/pairing';
 import { supabase } from '@/services/supabase';
 import { readCachedAccount } from '@/services/sessionCache';
 import { syncWidgetAuth } from '@/services/widget';
+import { syncKeepScreenOn } from '@/services/keepAwake';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import * as Updates from 'expo-updates';
@@ -273,6 +274,7 @@ export default function RootLayout() {
     void setupNotificationPresentation()
       .then(() => syncQuickBarNotification())
       .catch(() => undefined);
+    void syncKeepScreenOn();
     void Notifications.getLastNotificationResponseAsync()
       .then((response) => {
         if (response) void handleNotificationResponse(response);
@@ -286,7 +288,10 @@ export default function RootLayout() {
       else if (action === 'sos') void runQuickSosAction();
     });
     const appSub = AppState.addEventListener('change', (nextState) => {
-      if (nextState === 'active') void syncQuickBarNotification();
+      if (nextState === 'active') {
+        void syncQuickBarNotification();
+        void syncKeepScreenOn();
+      }
     });
     return () => {
       subscription.remove();

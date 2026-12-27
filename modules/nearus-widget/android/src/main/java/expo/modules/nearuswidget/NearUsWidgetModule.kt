@@ -11,6 +11,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import android.view.WindowManager
 import androidx.glance.appwidget.updateAll
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
@@ -297,6 +298,20 @@ class NearUsWidgetModule : Module() {
         }
         context.startActivity(details)
       } catch (_: Throwable) {}
+      return@AsyncFunction Unit
+    }
+
+    AsyncFunction("setKeepScreenOn") { enabled: Boolean ->
+      val activity = appContext.currentActivity ?: return@AsyncFunction Unit
+      activity.runOnUiThread {
+        try {
+          if (enabled) {
+            activity.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+          } else {
+            activity.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+          }
+        } catch (_: Throwable) {}
+      }
       return@AsyncFunction Unit
     }
 

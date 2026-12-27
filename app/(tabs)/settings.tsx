@@ -25,13 +25,8 @@ import {
   hideQuickBarNotification,
   setQuickBarEnabled,
 } from '@/services/quickBar';
-import {
-  getShakeSosEnabled,
-  isBatteryUnrestricted,
-  openVendorAutostartSettings,
-  requestUnrestrictedBattery,
-  setShakeSosEnabled,
-} from '@/services/shakeSos';
+import { getShakeSosEnabled, isBatteryUnrestricted, openVendorAutostartSettings, requestUnrestrictedBattery, setShakeSosEnabled } from '@/services/shakeSos';
+import { getKeepScreenOnEnabled, setKeepScreenOnEnabled } from '@/services/keepAwake';
 import { EmergencySetupModal } from '@/components/EmergencySetupModal';
 import { stopBackgroundLocationUpdates } from '@/services/backgroundLocation';
 import {
@@ -121,6 +116,7 @@ export default function SettingsScreen() {
   const [quickBarOn, setQuickBarOn] = useState(false);
   const [quickBarBusy, setQuickBarBusy] = useState(false);
   const [shakeSosOn, setShakeSosOn] = useState(true);
+  const [keepScreenOn, setKeepScreenOn] = useState(true);
   const [batteryUnrestricted, setBatteryUnrestricted] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -228,6 +224,7 @@ export default function SettingsScreen() {
     void getWidgetDetailsEnabled().then((value) => { if (active) setWidgetDetails(value); }).catch(() => undefined);
     void getQuickBarEnabled().then((value) => { if (active) setQuickBarOn(value); }).catch(() => undefined);
     void getShakeSosEnabled().then((value) => { if (active) setShakeSosOn(value); }).catch(() => undefined);
+    void getKeepScreenOnEnabled().then((value) => { if (active) setKeepScreenOn(value); }).catch(() => undefined);
     void isBatteryUnrestricted().then((value) => { if (active) setBatteryUnrestricted(value); }).catch(() => undefined);
     void getPushRegistrationStatus().then((status) => { if (active) setPushStatus(status); }).catch(() => undefined);
     return () => { active = false; };
@@ -285,6 +282,12 @@ export default function SettingsScreen() {
     } finally {
       setPushBusy(false);
     }
+  }
+
+  async function toggleKeepScreenOn(enabled: boolean) {
+    tapHaptic();
+    setKeepScreenOn(enabled);
+    await setKeepScreenOnEnabled(enabled);
   }
 
   async function toggleShakeSos(enabled: boolean) {
@@ -999,6 +1002,17 @@ export default function SettingsScreen() {
             <View style={styles.groupWrap}>
               <Text style={styles.groupLabel}>PRIVACY & ACCOUNT</Text>
               <View style={styles.groupCard}>
+                {Platform.OS === 'android' ? (
+                  <SettingToggleRow
+                    icon="sunny-outline"
+                    title="Keep screen on"
+                    detail="Prevent screen sleep or auto-lock while NearUs is open."
+                    value={keepScreenOn}
+                    disabled={false}
+                    onValueChange={(value) => void toggleKeepScreenOn(value)}
+                  />
+                ) : null}
+
                 {Platform.OS === 'android' ? (
                   <SettingToggleRow
                     icon="apps-outline"
