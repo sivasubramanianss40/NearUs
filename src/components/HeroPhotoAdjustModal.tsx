@@ -264,12 +264,6 @@ export function HeroPhotoAdjustModal({
               <Rect x="0" y="0" width="100%" height="100%" fill="url(#adjTop)" />
               <Rect x="0" y="0" width="100%" height="100%" fill="url(#adjBottom)" />
             </Svg>
-
-            {/* Subtle greeting guide so user frames face perfectly */}
-            <View style={styles.guideOverlay} pointerEvents="none">
-              <Text style={styles.guideGreet}>{greetingText},</Text>
-              <Text style={styles.guideName}>{firstName}</Text>
-            </View>
           </View>
         </View>
 
