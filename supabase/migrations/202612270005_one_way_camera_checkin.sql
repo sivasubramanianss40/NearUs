@@ -1,12 +1,13 @@
--- Add one-way consent-based camera check-in types ('camera_front', 'camera_back')
--- to call_sessions so LiveKit enforces view-only on requester and share-only on partner.
+-- Add one-way consent-based camera ('camera_front', 'camera_back') and audio
+-- ('audio_listen') check-in types to call_sessions so LiveKit enforces listen/view-only
+-- on the requester and share-only on the partner.
 
 alter table public.call_sessions
   drop constraint if exists call_sessions_call_type_check;
 
 alter table public.call_sessions
   add constraint call_sessions_call_type_check
-  check (call_type in ('audio', 'video', 'camera_front', 'camera_back'));
+  check (call_type in ('audio', 'video', 'camera_front', 'camera_back', 'audio_listen'));
 
 create or replace function public.start_call(kind text)
 returns uuid language plpgsql security definer set search_path = '' as $$
@@ -17,7 +18,7 @@ declare
   new_call_id uuid;
 begin
   if current_user_id is null then raise exception 'Sign in required'; end if;
-  if kind not in ('audio', 'video', 'camera_front', 'camera_back') then
+  if kind not in ('audio', 'video', 'camera_front', 'camera_back', 'audio_listen') then
     raise exception 'Invalid call type';
   end if;
   perform pg_catalog.pg_advisory_xact_lock(781205);

@@ -119,7 +119,7 @@ function LiveKitRoomShell({
 }) {
   const [roomError, setRoomError] = useState<string | null>(null);
   const initialVideo = role !== 'viewer' && isVideo && videoAllowed && cameraOn;
-  const initialAudio = role === 'call' && audioAllowed && !micMuted;
+  const initialAudio = (role === 'call' || (!isVideo && role === 'sharer')) && audioAllowed && !micMuted;
 
   return (
     <LiveKitRoom
@@ -246,11 +246,12 @@ function LiveKitCallStage({
     }
   }, [connectionState, onConnectionStatus]);
 
-  // Sync mute state to LiveKit local mic track (never publishes audio in viewer/sharer camera-only mode)
+  // Sync mute state to LiveKit local mic track (never publishes audio for viewer or camera-only sharer)
   useEffect(() => {
-    if (role !== 'call' || connectionState !== ConnectionState.Connected || !audioAllowed) return;
+    const canPublishAudio = role === 'call' || (!isVideo && role === 'sharer');
+    if (!canPublishAudio || connectionState !== ConnectionState.Connected || !audioAllowed) return;
     void localParticipant.setMicrophoneEnabled(!micMuted).catch(() => undefined);
-  }, [role, connectionState, localParticipant, audioAllowed, micMuted]);
+  }, [role, isVideo, connectionState, localParticipant, audioAllowed, micMuted]);
 
   // Sync camera enabled state to LiveKit local video track (never publishes camera for viewer)
   useEffect(() => {
@@ -299,12 +300,12 @@ function LiveKitCallStage({
 
   const statusLine = role === 'viewer'
     ? !partnerJoined
-      ? 'Waiting for partner’s camera…'
+      ? isVideo ? 'Waiting for partner’s camera…' : 'Waiting for partner’s mic…'
       : connectionState === ConnectionState.Reconnecting
-        ? 'Reconnecting view…'
-        : `Live view · ${timerText}`
+        ? 'Reconnecting…'
+        : isVideo ? `Live view · ${timerText}` : `Listening live · ${timerText}`
     : role === 'sharer'
-      ? `Sharing ${cameraFacing} camera · ${timerText}`
+      ? isVideo ? `Sharing ${cameraFacing} camera · ${timerText}` : `Sharing audio · ${timerText}`
       : !partnerJoined
         ? 'Waiting for partner to join…'
         : connectionState === ConnectionState.Reconnecting
@@ -368,9 +369,13 @@ function LiveKitCallStage({
                 ? 'HD connection issue · tap for info'
                 : connectionState === ConnectionState.Connected
                   ? partnerJoined
-                    ? isVideo
-                      ? (e2eeActive ? 'HD video · E2EE · camera off' : 'HD video · partner camera off')
-                      : (e2eeActive ? 'HD voice · E2EE' : 'HD voice connected')
+                    ? role === 'viewer'
+                      ? (e2eeActive ? 'LISTEN ONLY · E2EE' : 'LISTEN ONLY · live')
+                      : role === 'sharer'
+                        ? (e2eeActive ? 'SHARING AUDIO · E2EE' : 'SHARING AUDIO · live')
+                        : isVideo
+                          ? (e2eeActive ? 'HD video · E2EE · camera off' : 'HD video · partner camera off')
+                          : (e2eeActive ? 'HD voice · E2EE' : 'HD voice connected')
                     : (e2eeActive ? 'HD room ready · E2EE' : 'HD room ready')
                   : connectionState === ConnectionState.Reconnecting
                     ? 'Reconnecting…'

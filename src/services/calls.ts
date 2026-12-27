@@ -11,11 +11,19 @@ export function callHref(id: string, facing?: 'front' | 'back'): Href {
   } as unknown as Href;
 }
 
-export type CallType = 'audio' | 'video' | 'camera_front' | 'camera_back';
+export type CallType = 'audio' | 'video' | 'camera_front' | 'camera_back' | 'audio_listen';
 export type CallStatus = 'ringing' | 'active' | 'declined' | 'missed' | 'ended';
 
 export function isCameraViewType(type: CallType | null | undefined): boolean {
   return type === 'camera_front' || type === 'camera_back';
+}
+
+export function isAudioListenType(type: CallType | null | undefined): boolean {
+  return type === 'audio_listen';
+}
+
+export function isOneWayCheckinType(type: CallType | null | undefined): boolean {
+  return isCameraViewType(type) || isAudioListenType(type);
 }
 
 export function cameraFacingForType(type: CallType | null | undefined): 'front' | 'back' {

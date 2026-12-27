@@ -4,7 +4,7 @@ import { router, usePathname } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { supabase, uniqueChannelName } from '@/services/supabase';
-import { answerCall, callHref, cameraFacingForType, declineCall, isCameraViewType, loadIncomingRingingCall, type CallSession } from '@/services/calls';
+import { answerCall, callHref, cameraFacingForType, declineCall, isAudioListenType, isCameraViewType, isOneWayCheckinType, loadIncomingRingingCall, type CallSession } from '@/services/calls';
 import { startCallRingtone, stopCallRingtone } from '@/services/callRingtone';
 import { warningHaptic } from '@/services/haptics';
 import { colors, elevation, fontFamily, touchTarget } from '@/theme/tokens';
@@ -74,8 +74,8 @@ export function IncomingCallBanner() {
     slideY.setValue(-110);
     Animated.timing(slideY, { toValue: 0, duration: 220, useNativeDriver: true }).start();
     // Only play the loud continuous phone ringtone for actual voice/video calls,
-    // not calm one-way camera check-in requests.
-    if (!isCameraViewType(incoming.call_type)) {
+    // not calm one-way camera/audio check-in requests.
+    if (!isOneWayCheckinType(incoming.call_type)) {
       startCallRingtone();
     }
     return () => {
@@ -113,28 +113,42 @@ export function IncomingCallBanner() {
     }
   }
 
-  const isOneWay = isCameraViewType(incoming.call_type);
+  const isOneWayCam = isCameraViewType(incoming.call_type);
+  const isOneWayAudio = isAudioListenType(incoming.call_type);
+  const isOneWay = isOneWayCam || isOneWayAudio;
   const lensLabel = cameraFacingForType(incoming.call_type) === 'back' ? 'BACK' : 'FRONT';
 
   return (
     <Animated.View style={[styles.wrap, { top: Math.max(insets.top + 8, 14), transform: [{ translateY: slideY }] }]} pointerEvents="box-none">
       <View style={styles.card}>
         <View style={styles.iconWrap}>
-          <Ionicons name={incoming.call_type === 'audio' ? 'call' : 'videocam'} size={19} color="#061412" />
+          <Ionicons
+            name={isOneWayAudio ? 'mic' : incoming.call_type === 'audio' ? 'call' : 'videocam'}
+            size={19}
+            color="#061412"
+          />
         </View>
         <View style={styles.info}>
           <Text style={styles.kicker}>
-            {isOneWay ? `${lensLabel} CAMERA CHECK-IN` : `INCOMING ${incoming.call_type.toUpperCase()} CALL`}
+            {isOneWayCam
+              ? `${lensLabel} CAMERA CHECK-IN`
+              : isOneWayAudio
+                ? 'AUDIO CHECK-IN'
+                : `INCOMING ${incoming.call_type.toUpperCase()} CALL`}
           </Text>
           <Text style={styles.name} numberOfLines={1}>
-            {isOneWay ? `${callerName} wants to view` : callerName}
+            {isOneWayCam
+              ? `${callerName} wants to view`
+              : isOneWayAudio
+                ? `${callerName} wants to listen`
+                : callerName}
           </Text>
         </View>
-        <Pressable accessibilityRole="button" accessibilityLabel={isOneWay ? 'Decline camera view' : 'Decline call'} disabled={busy} onPress={onDecline} style={[styles.actionBtn, styles.decline]}>
+        <Pressable accessibilityRole="button" accessibilityLabel={isOneWay ? 'Decline check-in' : 'Decline call'} disabled={busy} onPress={onDecline} style={[styles.actionBtn, styles.decline]}>
           <Ionicons name="close" size={20} color="#FFFFFF" />
         </Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel={isOneWay ? 'Allow and share camera' : 'Answer call'} disabled={busy} onPress={onAnswer} style={[styles.actionBtn, styles.accept]}>
-          <Ionicons name={isOneWay ? 'videocam' : 'call'} size={19} color="#061412" />
+        <Pressable accessibilityRole="button" accessibilityLabel={isOneWay ? 'Allow and share' : 'Answer call'} disabled={busy} onPress={onAnswer} style={[styles.actionBtn, styles.accept]}>
+          <Ionicons name={isOneWayCam ? 'videocam' : isOneWayAudio ? 'mic' : 'call'} size={19} color="#061412" />
         </Pressable>
       </View>
     </Animated.View>

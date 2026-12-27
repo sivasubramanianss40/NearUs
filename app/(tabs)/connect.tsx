@@ -761,7 +761,7 @@ export default function ConnectScreen() {
                       style={[styles.momentRow, idx === recentCalls.length - 1 && styles.momentRowLast]}
                     >
                       <Ionicons
-                        name={call.call_type === 'audio' ? 'call-outline' : 'videocam-outline'}
+                        name={call.call_type === 'audio' ? 'call-outline' : call.call_type === 'audio_listen' ? 'mic-outline' : 'videocam-outline'}
                         size={16}
                         color={status.missed ? colors.dangerText : colors.accent}
                       />
@@ -769,9 +769,11 @@ export default function ConnectScreen() {
                         <Text style={[styles.callTitle, status.missed && styles.callMissed]}>
                           {call.call_type === 'camera_front' || call.call_type === 'camera_back'
                             ? 'Camera view'
-                            : call.call_type === 'video'
-                              ? 'Video call'
-                              : 'Audio call'} · {status.text}
+                            : call.call_type === 'audio_listen'
+                              ? 'Audio check-in'
+                              : call.call_type === 'video'
+                                ? 'Video call'
+                                : 'Audio call'} · {status.text}
                         </Text>
                         <Text style={styles.meta}>{formatRelativeTime(call.started_at)}</Text>
                       </View>
@@ -779,7 +781,7 @@ export default function ConnectScreen() {
                         accessibilityRole="button"
                         accessibilityLabel={`Call back (${call.call_type})`}
                         disabled={busy}
-                        onPress={() => void beginCall(call.call_type === 'audio' ? 'audio' : 'video')}
+                        onPress={() => void beginCall(call.call_type === 'audio' || call.call_type === 'audio_listen' ? 'audio' : 'video')}
                         style={styles.callBackBtn}
                       >
                         <Ionicons name="call-outline" size={14} color={colors.accent} />

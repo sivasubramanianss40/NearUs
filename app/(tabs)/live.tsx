@@ -462,7 +462,7 @@ export default function LiveScreen() {
                 </View>
                 <View style={styles.flex}>
                   <Text style={styles.cardTitle}>Audio check-in</Text>
-                  <Text style={styles.cardSub}>Hear each other in a live accepted session</Text>
+                  <Text style={styles.cardSub}>One-way live listen · your mic stays off</Text>
                 </View>
                 <StatusChip label={audioStatus} active={liveState.mutualAudio} />
               </View>
@@ -470,13 +470,13 @@ export default function LiveScreen() {
               <ScalePressable
                 accessibilityRole="button"
                 disabled={busyAction !== null}
-                onPress={() => void handleStartCheckin('audio')}
+                onPress={() => void handleStartCheckin('audio_listen')}
                 containerStyle={styles.fullWidth}
-                style={styles.neutralBtn}
+                style={styles.primaryBtn}
               >
-                <Ionicons name="call-outline" size={16} color={colors.text} />
-                <Text style={styles.neutralBtnText}>
-                  {busyAction === 'audio' ? 'Requesting…' : `Start audio check-in`}
+                <Ionicons name="mic-outline" size={17} color={colors.accent} />
+                <Text style={styles.primaryBtnText}>
+                  {busyAction === 'audio_listen' ? 'Requesting…' : 'Request audio check-in'}
                 </Text>
               </ScalePressable>
             </View>

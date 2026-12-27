@@ -196,17 +196,23 @@ Deno.serve(async (request) => {
     }
     const callerName = (profile?.display_name ?? 'Your partner').trim().split(' ')[0] || 'Your partner';
     const isOneWayCamera = call.call_type === 'camera_front' || call.call_type === 'camera_back';
+    const isOneWayAudio = call.call_type === 'audio_listen';
+    const isOneWay = isOneWayCamera || isOneWayAudio;
     recipient = call.callee_id;
     title = isOneWayCamera
       ? `${callerName} requested your ${call.call_type === 'camera_back' ? 'back' : 'front'} camera`
-      : call.call_type === 'video'
-        ? `${callerName} is video calling`
-        : `${callerName} is calling`;
+      : isOneWayAudio
+        ? `${callerName} requested an audio check-in`
+        : call.call_type === 'video'
+          ? `${callerName} is video calling`
+          : `${callerName} is calling`;
     message = isOneWayCamera
       ? 'One-way live view — tap Allow & share, or Decline.'
-      : 'Tap Answer to connect privately on NearUs.';
-    channelId = isOneWayCamera ? 'moments' : 'calls_ring';
-    sound = isOneWayCamera ? 'nearus_moment.wav' : 'default';
+      : isOneWayAudio
+        ? 'One-way live listen — tap Allow & share, or Decline.'
+        : 'Tap Answer to connect privately on NearUs.';
+    channelId = isOneWay ? 'moments' : 'calls_ring';
+    sound = isOneWay ? 'nearus_moment.wav' : 'default';
     categoryId = 'call';
     interruptionLevel = 'time-sensitive';
     extraData = { call_id: call.id, call_type: call.call_type, partner_name: callerName };

@@ -75,8 +75,8 @@ Deno.serve(async (request) => {
       return respond({ error: 'Active call session not found' }, 403);
     }
     room = call.room_name;
-    // Enforce true one-way permissions at the LiveKit SFU layer for camera check-ins.
-    if (call.call_type === 'camera_front' || call.call_type === 'camera_back') {
+    // Enforce true one-way permissions at the LiveKit SFU layer for camera & audio check-ins.
+    if (call.call_type === 'camera_front' || call.call_type === 'camera_back' || call.call_type === 'audio_listen') {
       const isRequester = auth.user.id === call.caller_id;
       canPublish = !isRequester;
       canSubscribe = isRequester;
