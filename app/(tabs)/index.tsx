@@ -44,7 +44,7 @@ import {
   updateNearUsOrbitWidget,
   updateNearUsWidget,
 } from '@/services/widget';
-import { daysSinceLastMet, defaultMeetupState, formatLastMetShort, loadMeetupState, type MeetupState } from '@/services/meetup';
+import { daysSinceLastMet, defaultMeetupState, formatLastMetPrecise, loadMeetupState, type MeetupState } from '@/services/meetup';
 import { successHaptic, tapHaptic, warningHaptic } from '@/services/haptics';
 import { distanceKm, formatDaysTogether, formatRelativeTime, isLocationStale } from '@/utils/format';
 import { AffectionIcon, FocusInput, ModernButton, ModernRefreshScroll, NavIcon, NearUsLogo, PairingBond, ScalePressable } from '@/components/ui/UiBundle';
@@ -167,6 +167,7 @@ export default function HomeScreen() {
   const [customNote, setCustomNote] = useState('');
   const [sendingNote, setSendingNote] = useState(false);
   const [toastText, setToastText] = useState<string | null>(null);
+  const [clockTick, setClockTick] = useState(() => Date.now());
 
   const sosFill = useRef(new Animated.Value(0)).current;
   const sosTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -468,8 +469,9 @@ export default function HomeScreen() {
     const together = pairedSince ? formatDaysTogether(pairedSince) : '';
     const distLabel = distKm !== null ? (distKm < 1 ? `${Math.round(distKm * 1000)} m apart` : `${distKm.toFixed(1)} km apart`) : '';
     void updateNearUsOrbitWidget(distLabel, partnerLastSeen ? `Updated ${formatRelativeTime(partnerLastSeen)}` : latest, together).catch(() => undefined);
-    const metDays = coupleId ? daysSinceLastMet(meetupState.lastMetAt, pairedSince) : null;
-    const metLabel = formatLastMetShort(metDays, meetupState.currentlyTogether);
+    const metLabel = coupleId
+      ? formatLastMetPrecise(meetupState.lastMetAt, pairedSince, meetupState.currentlyTogether, clockTick)
+      : 'Pair now';
     const meetCountText = meetupState.meetCount > 0
       ? `${meetupState.meetCount} ${meetupState.meetCount === 1 ? 'meet-up' : 'meet-ups'} together`
       : 'Tap for live QR pass';
@@ -494,6 +496,12 @@ export default function HomeScreen() {
     });
     return () => sub.remove();
   }, [userId, coupleId, offlineSaved]);
+
+  // Keep "Last met" relative time fresh every 30s (Just now -> 1 min ago -> hours -> days).
+  useEffect(() => {
+    const t = setInterval(() => setClockTick(Date.now()), 30_000);
+    return () => clearInterval(t);
+  }, []);
 
   useEffect(() => {
     if (!coupleId || !supabase) return;
@@ -770,8 +778,10 @@ export default function HomeScreen() {
     if (!sosTriggeredRef.current) router.push('/emergency');
   };
 
-  const lastMetDays = coupleId ? daysSinceLastMet(meetupState.lastMetAt, pairedSince) : null;
-  const lastMetLabel = formatLastMetShort(lastMetDays, meetupState.currentlyTogether);
+  const lastMetDays = coupleId ? daysSinceLastMet(meetupState.lastMetAt, pairedSince, clockTick) : null;
+  const lastMetLabel = coupleId
+    ? formatLastMetPrecise(meetupState.lastMetAt, pairedSince, meetupState.currentlyTogether, clockTick)
+    : 'Pair now';
   const distText = distKm !== null ? formatOrbitDistance(distKm) : null;
   const partnerTimeText = partnerLastSeen
     ? new Date(partnerLastSeen).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })

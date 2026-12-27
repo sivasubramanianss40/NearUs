@@ -16,6 +16,7 @@ import {
   daysSinceLastMet,
   defaultMeetupState,
   endMeetupNow,
+  formatLastMetHeroParts,
   getSecondsUntilNextQr,
   loadMeetupState,
   verifyMeetupQrPayload,
@@ -114,6 +115,12 @@ export default function MeetupScreen() {
     void hydrateAndLoad();
   }, [hydrateAndLoad]);
 
+  // Keep elapsed counter fresh every 30s both together and apart (mins -> hours -> days).
+  useEffect(() => {
+    const tick = setInterval(() => setNowTick(Date.now()), 30_000);
+    return () => clearInterval(tick);
+  }, []);
+
   // Subtle breathing halo when together.
   useEffect(() => {
     if (!meetup.currentlyTogether) {
@@ -127,10 +134,8 @@ export default function MeetupScreen() {
       ]),
     );
     loop.start();
-    const tick = setInterval(() => setNowTick(Date.now()), 30_000);
     return () => {
       loop.stop();
-      clearInterval(tick);
     };
   }, [meetup.currentlyTogether, haloPulse]);
 
@@ -188,7 +193,8 @@ export default function MeetupScreen() {
     };
   }, [coupleId, userId, meetup.currentlyTogether, progressAnim]);
 
-  const gapDays = daysSinceLastMet(meetup.lastMetAt, pairedSince);
+  const gapDays = daysSinceLastMet(meetup.lastMetAt, pairedSince, nowTick);
+  const gapHero = formatLastMetHeroParts(meetup.lastMetAt, pairedSince, nowTick);
   const firstNamePartner = partnerName.trim().split(' ')[0] || 'your partner';
 
   const handleScannedQr = async (raw: string) => {
@@ -240,7 +246,7 @@ export default function MeetupScreen() {
                 setFarewellShown(true);
                 lastSlotRef.current = -1;
                 void updateNearUsLastMetWidget(
-                  'Today',
+                  'Just now',
                   `${next.meetCount} ${next.meetCount === 1 ? 'meet-up' : 'meet-ups'} together`,
                   false,
                 ).catch(() => undefined);
@@ -402,11 +408,9 @@ export default function MeetupScreen() {
               </Text>
 
               <View style={styles.dayRow}>
-                <Text style={styles.bigNumber}>
-                  {gapDays === null ? '—' : gapDays === 0 ? 'Today' : `${gapDays}`}
-                </Text>
-                {gapDays !== null && gapDays > 0 ? (
-                  <Text style={styles.bigUnit}>{gapDays === 1 ? 'day apart' : 'days apart'}</Text>
+                <Text style={styles.bigNumber}>{gapHero.value}</Text>
+                {gapHero.unit ? (
+                  <Text style={styles.bigUnit}>{gapHero.unit}</Text>
                 ) : null}
               </View>
 

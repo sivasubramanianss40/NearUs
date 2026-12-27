@@ -222,3 +222,51 @@ export function formatLastMetShort(days: number | null, currentlyTogether: boole
   if (days === 1) return '1 day ago';
   return `${days} days ago`;
 }
+
+/**
+ * Precise elapsed label for "Last met":
+ *   < 1 min   -> "Just now"
+ *   1-59 min  -> "1 min ago" / "N mins ago"
+ *   1-23 hr   -> "1 hour ago" / "N hours ago"
+ *   >= 24 hr  -> "1 day ago" / "N days ago" (never months or years)
+ */
+export function formatLastMetPrecise(
+  lastMetAt: string | null,
+  pairedSince: string | null,
+  currentlyTogether: boolean,
+  nowMs = Date.now(),
+): string {
+  if (currentlyTogether) return 'Together now';
+  const ref = lastMetAt ?? pairedSince;
+  if (!ref) return 'Pair now';
+  const ts = new Date(ref).getTime();
+  if (Number.isNaN(ts)) return 'Pair now';
+  const elapsedMs = Math.max(0, nowMs - ts);
+  const mins = Math.floor(elapsedMs / 60_000);
+  if (mins < 1) return 'Just now';
+  if (mins < 60) return mins === 1 ? '1 min ago' : `${mins} mins ago`;
+  const hrs = Math.floor(elapsedMs / 3_600_000);
+  if (hrs < 24) return hrs === 1 ? '1 hour ago' : `${hrs} hours ago`;
+  const days = Math.floor(elapsedMs / 86_400_000);
+  return days === 1 ? '1 day ago' : `${days} days ago`;
+}
+
+/** Hero display split (number + unit) — always minutes -> hours -> days (never months/years). */
+export function formatLastMetHeroParts(
+  lastMetAt: string | null,
+  pairedSince: string | null,
+  nowMs = Date.now(),
+): { value: string; unit: string } {
+  const ref = lastMetAt ?? pairedSince;
+  if (!ref) return { value: '—', unit: '' };
+  const ts = new Date(ref).getTime();
+  if (Number.isNaN(ts)) return { value: '—', unit: '' };
+  const elapsedMs = Math.max(0, nowMs - ts);
+  const mins = Math.floor(elapsedMs / 60_000);
+  if (mins < 1) return { value: 'Just now', unit: '' };
+  if (mins < 60) return { value: `${mins}`, unit: mins === 1 ? 'min apart' : 'mins apart' };
+  const hrs = Math.floor(elapsedMs / 3_600_000);
+  if (hrs < 24) return { value: `${hrs}`, unit: hrs === 1 ? 'hour apart' : 'hours apart' };
+  const days = Math.floor(elapsedMs / 86_400_000);
+  return { value: `${days}`, unit: days === 1 ? 'day apart' : 'days apart' };
+}
