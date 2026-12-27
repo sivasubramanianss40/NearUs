@@ -72,6 +72,12 @@ const HERO_PHOTO_KEY = (uid: string) => `nearus.home.partner-photo.${uid}`;
 const HERO_ADJUST_KEY = (uid: string) => `nearus.home.partner-photo-adjust.${uid}`;
 const HERO_NAT_KEY = (uid: string) => `nearus.home.partner-photo-nat.${uid}`;
 
+// Native RGBA gradient masks matching #09100F (left, top, bottom fades).
+// Pure <Image> layers never disappear/flicker during Android fade transitions like <Svg><LinearGradient> can.
+const HERO_VEIL_LEFT = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAAABCAYAAABubagXAAAAdUlEQVR42q3DoQ4BAQAA0LNdYLY7s9lsgu3KxWuiJmoXr4maqImaqAmCcOWCIAiKIAiKIAiC4ie8j7i3vaDViX9+/fj25dOHd29evXj25NHK0oN7d27duHbl0oVzZxbmTp04dmRmauLQgX17do1s2zS0YVDHP3EKH1M32qaEAAAAAElFTkSuQmCC';
+const HERO_VEIL_TOP = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAgCAYAAADT5RIaAAAAKklEQVR42mPgFOCfwgAkWkBECYhIAREhIMIFRJiACBUQIQIiWEEEA90IADkYB/r7Fqf7AAAAAElFTkSuQmCC';
+const HERO_VEIL_BOTTOM = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAABACAYAAADbER1AAAAAUklEQVR42tXEEReDYAAAwM96UY3TOE7jOJ7GcZzGcZymYRiGw2E4bO9+RgcX4jQJ4XlFeilTrkKlKtVq9FarTr0GjZo0a9GqTbsOnfroq0s/3X/znBjfWJknHwAAAABJRU5ErkJggg==';
+
 const QUICK_ORBS: {
   type: Exclude<HeartbeatType, 'custom'>;
   label: string;
@@ -987,67 +993,51 @@ export default function HomeScreen() {
               accessibilityRole="button"
               accessibilityLabel="Change greeting photo"
               onPress={handleHeroPhotoMenu}
-              collapsable={false}
               style={StyleSheet.absoluteFill}
             >
-              <View
-                pointerEvents="none"
-                collapsable={false}
-                renderToHardwareTextureAndroid
-                shouldRasterizeIOS
-                style={StyleSheet.absoluteFill}
-              >
+              <Image
+                source={{ uri: partnerPhoto }}
+                style={topAnchoredStyle}
+                resizeMode="cover"
+                fadeDuration={0}
+                onLoad={(e) => {
+                  const src = e.nativeEvent.source;
+                  if (src?.width && src?.height) {
+                    const nextNat = { w: src.width, h: src.height };
+                    setPhotoNat(nextNat);
+                    if (userId) {
+                      void AsyncStorage.setItem(HERO_NAT_KEY(userId), JSON.stringify(nextNat)).catch(() => undefined);
+                    }
+                  }
+                }}
+                onError={() => {
+                  // If a cached signed URL expired (>1h), drop it so fallback or refresh takes over cleanly.
+                  if (partnerAvatarUrl && partnerPhoto === partnerAvatarUrl) {
+                    partnerAvatarPathRef.current = null;
+                    setPartnerAvatarUrl(null);
+                  }
+                }}
+              />
+              {/* Pure native Image gradients: silky-smooth & 100% immune to Android SVG fade flicker */}
+              <View pointerEvents="none" style={StyleSheet.absoluteFill}>
                 <Image
-                  source={{ uri: partnerPhoto }}
-                  style={topAnchoredStyle}
-                  resizeMode="cover"
+                  source={{ uri: HERO_VEIL_LEFT }}
+                  style={StyleSheet.absoluteFillObject}
+                  resizeMode="stretch"
                   fadeDuration={0}
-                  onLoad={(e) => {
-                    const src = e.nativeEvent.source;
-                    if (src?.width && src?.height) {
-                      const nextNat = { w: src.width, h: src.height };
-                      setPhotoNat(nextNat);
-                      if (userId) {
-                        void AsyncStorage.setItem(HERO_NAT_KEY(userId), JSON.stringify(nextNat)).catch(() => undefined);
-                      }
-                    }
-                  }}
-                  onError={() => {
-                    // If a cached signed URL expired (>1h), drop it so fallback or refresh takes over cleanly.
-                    if (partnerAvatarUrl && partnerPhoto === partnerAvatarUrl) {
-                      partnerAvatarPathRef.current = null;
-                      setPartnerAvatarUrl(null);
-                    }
-                  }}
                 />
-                <Svg
-                  style={StyleSheet.absoluteFill}
-                  width={heroBox.w}
-                  height={heroBox.h}
-                  pointerEvents="none"
-                >
-                  <Defs>
-                    <LinearGradient id="heroLeftFade" x1="0%" y1="50%" x2="72%" y2="50%">
-                      <Stop offset="0%" stopColor={greetingVeil.leftColor} stopOpacity="0.92" />
-                      <Stop offset="40%" stopColor={greetingVeil.leftColor} stopOpacity="0.62" />
-                      <Stop offset="76%" stopColor={greetingVeil.leftColor} stopOpacity="0.14" />
-                      <Stop offset="100%" stopColor={greetingVeil.leftColor} stopOpacity="0" />
-                    </LinearGradient>
-                    <LinearGradient id="heroTopFade" x1="50%" y1="0%" x2="50%" y2="30%">
-                      <Stop offset="0%" stopColor={greetingVeil.topColor} stopOpacity="0.58" />
-                      <Stop offset="65%" stopColor={greetingVeil.topColor} stopOpacity="0.20" />
-                      <Stop offset="100%" stopColor={greetingVeil.topColor} stopOpacity="0" />
-                    </LinearGradient>
-                    <LinearGradient id="heroBottomFade" x1="50%" y1="56%" x2="50%" y2="100%">
-                      <Stop offset="0%" stopColor={greetingVeil.bottomStart} stopOpacity="0" />
-                      <Stop offset="68%" stopColor={greetingVeil.bottomStart} stopOpacity="0.72" />
-                      <Stop offset="100%" stopColor={greetingVeil.bottomEnd} stopOpacity="1" />
-                    </LinearGradient>
-                  </Defs>
-                  <Rect x={0} y={0} width={heroBox.w} height={heroBox.h} fill="url(#heroLeftFade)" />
-                  <Rect x={0} y={0} width={heroBox.w} height={heroBox.h} fill="url(#heroTopFade)" />
-                  <Rect x={0} y={0} width={heroBox.w} height={heroBox.h} fill="url(#heroBottomFade)" />
-                </Svg>
+                <Image
+                  source={{ uri: HERO_VEIL_TOP }}
+                  style={StyleSheet.absoluteFillObject}
+                  resizeMode="stretch"
+                  fadeDuration={0}
+                />
+                <Image
+                  source={{ uri: HERO_VEIL_BOTTOM }}
+                  style={StyleSheet.absoluteFillObject}
+                  resizeMode="stretch"
+                  fadeDuration={0}
+                />
               </View>
             </Pressable>
           ) : null}
