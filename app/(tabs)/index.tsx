@@ -185,6 +185,8 @@ export default function HomeScreen() {
   const partnerAvatarUrlRef = useRef<string | null>(null);
   partnerAvatarUrlRef.current = partnerAvatarUrl;
   const cacheRef = useRef<CachedAccountState | null>(null);
+  const heroLoadedRef = useRef(false);
+  const heroLoadWaiterRef = useRef<(() => void) | null>(null);
   const [sosHolding, setSosHolding] = useState(false);
 
   const applyLocationPoints = useCallback((uid: string, pId: string, locPoints: LocationUpdate[]) => {
@@ -356,8 +358,8 @@ export default function HomeScreen() {
       await writeCachedAccount(nextCache);
 
       if (currentPairing && pId) {
-        void loadMeetupState(currentPairing.pairing.id).then(setMeetupState).catch(() => undefined);
         void syncForegroundLocationIfAllowed(user.id, pId);
+        await loadMeetupState(currentPairing.pairing.id).then(setMeetupState).catch(() => undefined);
       }
     } catch {
       setOfflineSaved(true);
@@ -369,20 +371,30 @@ export default function HomeScreen() {
   useEffect(() => {
     void (async () => {
       await hydrate();
-      const refreshTask = refresh();
-      if (cacheRef.current) {
-        // Wait for Home to refresh (capped at 1.4s on slow networks) so fresh data paints under the preloader.
-        await Promise.race([
-          refreshTask,
-          new Promise<void>((resolve) => { setTimeout(resolve, 1400); }),
-        ]);
-      } else {
-        await refreshTask;
+      // Wait for full Home data (profile, pairing, heartbeats, memories, locations, last met)
+      // AND the hero greeting photo to finish painting underneath the preloader.
+      await Promise.race([
+        refresh(),
+        new Promise<void>((resolve) => { setTimeout(resolve, 4800); }),
+      ]);
+      const hasPhoto = Boolean(partnerAvatarUrlRef.current || localPartnerPhoto);
+      if (hasPhoto && !heroLoadedRef.current) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            heroLoadWaiterRef.current = null;
+            resolve();
+          }, 1800);
+          heroLoadWaiterRef.current = () => {
+            clearTimeout(timer);
+            heroLoadWaiterRef.current = null;
+            resolve();
+          };
+        });
       }
       requestAnimationFrame(() => markBootReady());
-      await refreshTask;
       didMountRef.current = true;
     })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hydrate, refresh]);
 
   useEffect(() => {
@@ -1007,7 +1019,13 @@ export default function HomeScreen() {
                     }
                   }
                 }}
+                onLoadEnd={() => {
+                  heroLoadedRef.current = true;
+                  heroLoadWaiterRef.current?.();
+                }}
                 onError={() => {
+                  heroLoadedRef.current = true;
+                  heroLoadWaiterRef.current?.();
                   // If a cached signed URL expired (>1h), drop it so fallback or refresh takes over cleanly.
                   if (partnerAvatarUrl && partnerPhoto === partnerAvatarUrl) {
                     partnerAvatarPathRef.current = null;

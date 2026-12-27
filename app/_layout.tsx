@@ -309,7 +309,7 @@ export default function RootLayout() {
       if (ready) setBootReady(true);
     });
     // Safety cap so deep links or offline cold starts never stall on the preloader.
-    const fallbackTimer = setTimeout(() => markBootReady(), 4000);
+    const fallbackTimer = setTimeout(() => markBootReady(), 6500);
     return () => {
       unsub();
       clearTimeout(fallbackTimer);
