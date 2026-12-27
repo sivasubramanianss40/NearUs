@@ -1,6 +1,27 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
   <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+  <uses-permission android:name="android.permission.VIBRATE" />
   <application>
+    <service
+      android:name="expo.modules.nearuswidget.NearUsShakeService"
+      android:exported="false"
+      android:foregroundServiceType="specialUse">
+      <property
+        android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+        android:value="emergency_shake_detector" />
+    </service>
+
+    <receiver
+      android:name="expo.modules.nearuswidget.NearUsShakeActionReceiver"
+      android:exported="false">
+      <intent-filter>
+        <action android:name="expo.modules.nearuswidget.SHAKE_GUARD_STOP" />
+        <action android:name="expo.modules.nearuswidget.SHAKE_SEND_SOS" />
+      </intent-filter>
+    </receiver>
+
     <receiver
       android:name="expo.modules.nearuswidget.NearUsQuickBarReceiver"
       android:exported="false">

@@ -646,7 +646,7 @@ export default function SettingsScreen() {
                   <SettingToggleRow
                     icon="phone-portrait-outline"
                     title="Shake to confirm SOS"
-                    detail="Shake firmly in NearUs to pop a single-tap SOS prompt."
+                    detail="Works even when closed (quiet guard notification)."
                     value={shakeSosOn}
                     disabled={false}
                     onValueChange={(value) => void toggleShakeSos(value)}

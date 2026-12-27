@@ -6,6 +6,8 @@ const SHAKE_KEY = 'nearus.shake-sos.enabled';
 
 type NativeShakeModule = {
   setShakeSosEnabled?: (enabled: boolean) => Promise<void>;
+  isShakeSosEnabled?: () => Promise<boolean>;
+  hasShakeSosPreference?: () => Promise<boolean>;
   addListener?: (eventName: string, listener: (payload: { gForce?: number }) => void) => { remove: () => void };
 };
 
@@ -24,6 +26,19 @@ function getNativeModule(): NativeShakeModule | null {
 }
 
 export async function getShakeSosEnabled(): Promise<boolean> {
+  const mod = getNativeModule();
+  if (mod && typeof mod.hasShakeSosPreference === 'function' && typeof mod.isShakeSosEnabled === 'function') {
+    try {
+      const hasNative = await mod.hasShakeSosPreference();
+      if (hasNative) {
+        const nativeVal = await mod.isShakeSosEnabled();
+        await AsyncStorage.setItem(SHAKE_KEY, String(nativeVal)).catch(() => undefined);
+        return nativeVal;
+      }
+    } catch {
+      // Fall through to AsyncStorage.
+    }
+  }
   try {
     const raw = await AsyncStorage.getItem(SHAKE_KEY);
     if (raw === null) return true; // Enabled by default for safety.

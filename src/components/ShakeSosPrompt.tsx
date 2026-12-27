@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Linking, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import * as ExpoLinking from 'expo-linking';
 import { router, type Href } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { startEmergency } from '@/services/emergency';
@@ -25,24 +26,37 @@ export function ShakeSosPrompt() {
   const openRef = useRef(false);
   openRef.current = visible;
 
+  const openPrompt = useCallback(() => {
+    if (openRef.current) return;
+    void (async () => {
+      const cached = await readCachedAccount().catch(() => null);
+      if (!cached?.userId) return; // Ignore when signed out.
+      if (cached.partnerName) {
+        setPartnerFirst(cached.partnerName.trim().split(' ')[0] || 'your partner');
+      } else {
+        setPartnerFirst('your partner');
+      }
+      warningHaptic();
+      setVisible(true);
+    })();
+  }, []);
+
   useEffect(() => {
     void syncShakeSosSetting();
-    const unsub = subscribeShakeSos(() => {
-      if (openRef.current) return;
-      void (async () => {
-        const cached = await readCachedAccount().catch(() => null);
-        if (!cached?.userId) return; // Ignore when signed out.
-        if (cached.partnerName) {
-          setPartnerFirst(cached.partnerName.trim().split(' ')[0] || 'your partner');
-        } else {
-          setPartnerFirst('your partner');
-        }
-        warningHaptic();
-        setVisible(true);
-      })();
-    });
-    return unsub;
-  }, []);
+    const unsub = subscribeShakeSos(openPrompt);
+    // Also handle deep-link launch when the user taps the background shake notification (nearus://?shakeSos=1).
+    const handleUrl = (url: string | null) => {
+      if (url && /[?&]shakeSos=1/i.test(url)) {
+        openPrompt();
+      }
+    };
+    void ExpoLinking.getInitialURL().then(handleUrl).catch(() => undefined);
+    const linkSub = ExpoLinking.addEventListener('url', ({ url }) => handleUrl(url));
+    return () => {
+      unsub();
+      linkSub.remove();
+    };
+  }, [openPrompt]);
 
   async function turnOnSos() {
     if (busy) return;

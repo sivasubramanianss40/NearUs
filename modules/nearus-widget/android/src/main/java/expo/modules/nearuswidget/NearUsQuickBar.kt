@@ -287,6 +287,9 @@ class NearUsQuickBarBootReceiver : BroadcastReceiver() {
       if (NearUsQuickBarManager.isEnabled(appContext)) {
         NearUsQuickBarManager.show(appContext)
       }
+      if (NearUsShakeManager.isEnabled(appContext)) {
+        NearUsShakeManager.start(appContext)
+      }
     }
   }
 }
