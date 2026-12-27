@@ -5,7 +5,20 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CameraView, useCameraPermissions, useMicrophonePermissions } from 'expo-camera';
 import { Ionicons } from '@expo/vector-icons';
 import { supabase, uniqueChannelName } from '@/services/supabase';
-import { answerCall, declineCall, endCall, loadCall, requestLiveKitToken, startCall, callHref, type CallSession, type LiveKitTokenPayload } from '@/services/calls';
+import {
+  answerCall,
+  callHref,
+  declineCall,
+  endCall,
+  getCallDeliveryStatus,
+  loadCall,
+  requestLiveKitToken,
+  retryCallNotification,
+  startCall,
+  type CallDeliveryStatus,
+  type CallSession,
+  type LiveKitTokenPayload,
+} from '@/services/calls';
 import { ensureLiveKitGlobals, isLiveKitAvailable, startCallAudioSession, stopCallAudioSession } from '@/services/livekit';
 import type { LiveKitCallView as LiveKitCallViewType, LiveKitConnectionStatus } from '@/components/LiveKitCallView';
 import { getAvatarUrl } from '@/services/profile';
@@ -40,6 +53,8 @@ export default function CallScreen() {
   const [permDenied, setPermDenied] = useState<'mic' | 'camera' | null>(null);
   const [micGranted, setMicGranted] = useState(false);
   const [camGranted, setCamGranted] = useState(false);
+  const [deliveryStatus, setDeliveryStatus] = useState<CallDeliveryStatus | null>(null);
+  const [retryingAlert, setRetryingAlert] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
 
@@ -66,6 +81,8 @@ export default function CallScreen() {
     setMediaState('idle');
     setMediaDetail(null);
     setPermDenied(null);
+    setDeliveryStatus(callId ? getCallDeliveryStatus(callId) : null);
+    setRetryingAlert(false);
   }, [callId]);
 
   const loadState = useCallback(async () => {
@@ -350,6 +367,18 @@ export default function CallScreen() {
     }
   }
 
+  async function onRetryAlert() {
+    if (!call || retryingAlert) return;
+    tapHaptic();
+    setRetryingAlert(true);
+    try {
+      const next = await retryCallNotification(call.id);
+      setDeliveryStatus(next);
+    } finally {
+      setRetryingAlert(false);
+    }
+  }
+
   const formatTimer = (sec: number) =>
     `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`;
 
@@ -500,6 +529,37 @@ export default function CallScreen() {
             <Text style={[styles.statusText, call.status === 'active' && styles.statusActive]}>
               {statusLabel}
             </Text>
+
+            {call.status === 'ringing' && !isCallee && deliveryStatus ? (
+              <Pressable
+                accessibilityRole="button"
+                disabled={deliveryStatus.state !== 'failed' || retryingAlert}
+                onPress={() => void onRetryAlert()}
+                style={styles.mediaPill}
+              >
+                <View
+                  style={[
+                    styles.mediaDot,
+                    deliveryStatus.state === 'sent' && styles.mediaDotReady,
+                    deliveryStatus.state === 'suppressed' && styles.mediaDotWarn,
+                    deliveryStatus.state === 'failed' && styles.mediaDotErr,
+                  ]}
+                />
+                <Text style={styles.mediaPillText} numberOfLines={2}>
+                  {deliveryStatus.state === 'sent'
+                    ? `Alert delivered to ${partnerName.split(' ')[0]}’s phone`
+                    : deliveryStatus.state === 'suppressed'
+                      ? deliveryStatus.suppressed === 'no_registered_devices'
+                        ? 'No push device registered on her phone'
+                        : deliveryStatus.suppressed === 'quiet_hours'
+                          ? 'Quiet hours on · ringing in app only'
+                          : 'Call alerts off · ringing in app only'
+                      : deliveryStatus.state === 'failed'
+                        ? (retryingAlert ? 'Retrying alert…' : 'Alert not confirmed · tap to retry')
+                        : 'Sending alert…'}
+                </Text>
+              </Pressable>
+            ) : null}
 
             {permDenied && !isEnded ? (
               <Pressable
@@ -806,6 +866,12 @@ const styles = StyleSheet.create({
   },
   mediaDotReady: {
     backgroundColor: colors.accent,
+  },
+  mediaDotWarn: {
+    backgroundColor: '#F59E0B',
+  },
+  mediaDotErr: {
+    backgroundColor: '#EF4444',
   },
   mediaPillText: {
     fontFamily: fontFamily.regular,

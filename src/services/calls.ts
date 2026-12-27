@@ -31,13 +31,47 @@ export type LiveKitTokenPayload = {
   expires_in: number;
 };
 
+export type CallDeliveryStatus = {
+  state: 'sending' | 'sent' | 'suppressed' | 'failed';
+  sent?: number;
+  suppressed?: string;
+  error?: string;
+};
+
+const callDeliveryMap = new Map<string, CallDeliveryStatus>();
+
+export function getCallDeliveryStatus(callId: string): CallDeliveryStatus | null {
+  return callDeliveryMap.get(callId) ?? null;
+}
+
+export async function retryCallNotification(callId: string): Promise<CallDeliveryStatus> {
+  callDeliveryMap.set(callId, { state: 'sending' });
+  try {
+    const res = await dispatchCallNotification(callId);
+    const sent = res?.sent ?? 0;
+    const status: CallDeliveryStatus = sent > 0
+      ? { state: 'sent', sent }
+      : res?.suppressed
+        ? { state: 'suppressed', sent: 0, suppressed: res.suppressed }
+        : { state: 'failed', sent: 0, error: 'Push delivery was not confirmed.' };
+    callDeliveryMap.set(callId, status);
+    return status;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Could not reach notification service.';
+    const status: CallDeliveryStatus = { state: 'failed', sent: 0, error: msg };
+    callDeliveryMap.set(callId, status);
+    return status;
+  }
+}
+
 export async function startCall(type: CallType): Promise<string> {
   if (!supabase) throw new Error('Supabase is not configured.');
   const { data: callId, error } = await supabase.rpc('start_call', { kind: type });
   if (error) throw error;
   if (typeof callId !== 'string') throw new Error('The server did not return a call ID.');
+  callDeliveryMap.set(callId, { state: 'sending' });
   await Promise.allSettled([
-    dispatchCallNotification(callId),
+    retryCallNotification(callId),
     logSecurityEvent('call_started', { call_type: type }),
   ]);
   return callId;
