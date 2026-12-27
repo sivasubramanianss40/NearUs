@@ -66,7 +66,7 @@ function computeAutoZoom(
 ): number {
   const usableW = Math.max(120, viewW - 120);
   const usableH = Math.max(100, viewH - 200);
-  for (let z = 17; z >= MIN_ZOOM; z--) {
+  for (let z = 19; z >= MIN_ZOOM; z--) {
     const p1 = latLonToWorldPx(a.latitude, a.longitude, z);
     const p2 = latLonToWorldPx(b.latitude, b.longitude, z);
     if (Math.abs(p1.x - p2.x) <= usableW && Math.abs(p1.y - p2.y) <= usableH) {

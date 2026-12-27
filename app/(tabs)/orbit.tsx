@@ -163,15 +163,67 @@ export default function OrbitScreen() {
     };
   }, [refresh]));
 
-  // Live high-accuracy GPS watcher: updates your pin on every 2 m move & streams to partner
+  // Live high-accuracy GPS watcher: updates your pin on every 2 m move, filters noisy jumps,
+  // and always flushes the latest resting fix so small stops are exact.
   useEffect(() => {
     if (!preferences.location_enabled || !userId || !partnerId) return;
     let cancelled = false;
     let subscription: Location.LocationSubscription | null = null;
     let lastUploadAt = 0;
+    let lastAccepted: { accuracy: number; at: number } | null = null;
+    let pendingFix: Location.LocationObject | null = null;
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const uploadFix = (position: Location.LocationObject) => {
+      if (cancelled) return;
+      if (updatingRef.current) {
+        pendingFix = position;
+        return;
+      }
+      const waitMs = 2000 - (Date.now() - lastUploadAt);
+      if (waitMs > 0) {
+        pendingFix = position;
+        if (!flushTimer) {
+          flushTimer = setTimeout(() => {
+            flushTimer = null;
+            if (pendingFix && !cancelled) {
+              const next = pendingFix;
+              pendingFix = null;
+              uploadFix(next);
+            }
+          }, waitMs);
+        }
+        return;
+      }
+      lastUploadAt = Date.now();
+      updatingRef.current = true;
+      void publishCoordinates(position)
+        .catch(() => undefined)
+        .finally(() => {
+          updatingRef.current = false;
+          if (pendingFix && !cancelled) {
+            const next = pendingFix;
+            pendingFix = null;
+            uploadFix(next);
+          }
+        });
+    };
 
     const handleFix = (position: Location.LocationObject) => {
       if (cancelled) return;
+      const acc = position.coords.accuracy ?? 999;
+      const fixAt = position.timestamp || Date.now();
+      // Filter noisy indoor cell/Wi-Fi spikes when we already have a recent accurate GPS lock.
+      if (
+        lastAccepted &&
+        acc > 50 &&
+        lastAccepted.accuracy <= 25 &&
+        fixAt - lastAccepted.at < 60_000
+      ) {
+        return;
+      }
+      lastAccepted = { accuracy: acc, at: fixAt };
+
       const optimistic: LocationUpdate = {
         user_id: userId,
         latitude: position.coords.latitude,
@@ -181,7 +233,7 @@ export default function OrbitScreen() {
         battery_charging: null,
         network_type: null,
         network_connected: null,
-        updated_at: new Date(position.timestamp || Date.now()).toISOString(),
+        updated_at: new Date(fixAt).toISOString(),
       };
       // Instant local pin update for even tiny ~2m GPS shifts
       setLocations((prev) => {
@@ -198,13 +250,7 @@ export default function OrbitScreen() {
         return [...prev.filter((p) => p.user_id !== userId), merged];
       });
 
-      const now = Date.now();
-      if (now - lastUploadAt < 2000 || updatingRef.current) return;
-      lastUploadAt = now;
-      updatingRef.current = true;
-      void publishCoordinates(position)
-        .catch(() => undefined)
-        .finally(() => { updatingRef.current = false; });
+      uploadFix(position);
     };
 
     const startWatch = async () => {
@@ -241,6 +287,7 @@ export default function OrbitScreen() {
 
     return () => {
       cancelled = true;
+      if (flushTimer) clearTimeout(flushTimer);
       subscription?.remove();
       clearInterval(timer);
       appSub.remove();

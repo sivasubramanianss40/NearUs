@@ -14,6 +14,8 @@ if (!TaskManager.isTaskDefined(BACKGROUND_LOCATION_TASK)) {
       if (error || !supabase || !data?.locations?.length) return;
       const latest = data.locations[data.locations.length - 1];
       if (!latest?.coords) return;
+      // Ignore very coarse cell-tower jumps (> 80m error) so partner map pin stays accurate.
+      if (typeof latest.coords.accuracy === 'number' && latest.coords.accuracy > 80) return;
       try {
         const telemetry = await collectDeviceTelemetry();
         await supabase.rpc('upsert_my_location', {
@@ -55,10 +57,10 @@ export async function startBackgroundLocationUpdates(): Promise<{ started: boole
 
   try {
     await Location.startLocationUpdatesAsync(BACKGROUND_LOCATION_TASK, {
-      accuracy: Location.Accuracy.High,
-      timeInterval: 10_000,
-      distanceInterval: 5,
-      deferredUpdatesInterval: 10_000,
+      accuracy: Location.Accuracy.BestForNavigation,
+      timeInterval: 5_000,
+      distanceInterval: 3,
+      deferredUpdatesInterval: 5_000,
       showsBackgroundLocationIndicator: true,
       pausesUpdatesAutomatically: false,
       foregroundService: {
