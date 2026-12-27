@@ -373,45 +373,38 @@ export default function CallScreen() {
     return () => clearTimeout(timer);
   }, [call, userId]);
 
-  const leave = useCallback(() => {
+  const leave = useCallback((hadVideoSurface = false) => {
     if (leavingRef.current) return;
     leavingRef.current = true;
     stopCallRingtone();
-    // Unmount WebRTC VideoTrack / CameraView BEFORE popping the screen so Android
-    // releases the native SurfaceView cleanly and never leaves a black screen behind.
-    setClosing(true);
     setLivekitSession(null);
     setCameraOn(false);
     void stopCallAudioSession();
-    setTimeout(() => {
+    const exit = () => {
       if (router.canGoBack()) {
         router.back();
       } else {
         router.replace('/(tabs)');
       }
-    }, 140);
+    };
+    if (hadVideoSurface) {
+      // Unmount WebRTC VideoTrack / CameraView briefly before popping so Android
+      // releases the hardware SurfaceView cleanly with zero lingering black frame.
+      setClosing(true);
+      setTimeout(exit, 48);
+    } else {
+      exit();
+    }
   }, []);
 
-  async function onHangup() {
+  function onHangup() {
     if (!call || busy || leavingRef.current) return;
     tapHaptic();
-    setBusy(true);
-    stopCallRingtone();
-    setClosing(true);
-    setLivekitSession(null);
-    setCameraOn(false);
-    void stopCallAudioSession();
-    try {
-      await Promise.race([
-        endCall(call.id),
-        new Promise<void>((resolve) => setTimeout(resolve, 1500)),
-      ]);
-    } catch {
-      // Ignore network error on disconnect — still exit cleanly.
-    } finally {
-      setBusy(false);
-      leave();
-    }
+    const targetId = call.id;
+    const hadVideo = Boolean(liveKitActive || showRingingCamera || showActiveFallbackPip);
+    // Fire DB update in background so leaving the call screen is instantaneous (no blank wait).
+    void endCall(targetId).catch(() => undefined);
+    leave(hadVideo);
   }
 
   async function onAccept() {
@@ -430,23 +423,14 @@ export default function CallScreen() {
     }
   }
 
-  async function onDecline() {
+  function onDecline() {
     if (!call || busy || leavingRef.current) return;
     tapHaptic();
-    stopCallRingtone();
-    setBusy(true);
-    setClosing(true);
-    try {
-      await Promise.race([
-        declineCall(call.id),
-        new Promise<void>((resolve) => setTimeout(resolve, 1200)),
-      ]);
-    } catch {
-      // Still exit cleanly.
-    } finally {
-      setBusy(false);
-      leave();
-    }
+    const targetId = call.id;
+    const hadVideo = Boolean(liveKitActive || showRingingCamera || showActiveFallbackPip);
+    // Fire decline in background so tapping Decline returns to the app immediately with zero black delay.
+    void declineCall(targetId).catch(() => undefined);
+    leave(hadVideo);
   }
 
   async function onCallAgain() {
@@ -555,7 +539,7 @@ export default function CallScreen() {
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Close call screen"
-          onPress={leave}
+          onPress={() => leave(Boolean(liveKitActive || showRingingCamera || showActiveFallbackPip))}
           style={styles.topIconBtn}
         >
           <Ionicons name="chevron-down" size={20} color={colors.text} />
@@ -609,7 +593,7 @@ export default function CallScreen() {
             <Text style={styles.emptySub}>This call session could not be found or has expired.</Text>
             <ScalePressable
               accessibilityRole="button"
-              onPress={leave}
+              onPress={() => leave()}
               containerStyle={styles.fullWidth}
               style={styles.primaryBar}
             >
@@ -708,7 +692,7 @@ export default function CallScreen() {
                 </ScalePressable>
                 <ScalePressable
                   accessibilityRole="button"
-                  onPress={leave}
+                  onPress={() => leave()}
                   containerStyle={styles.flex}
                   style={styles.secondaryBar}
                 >
