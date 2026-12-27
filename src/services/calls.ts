@@ -11,8 +11,16 @@ export function callHref(id: string, facing?: 'front' | 'back'): Href {
   } as unknown as Href;
 }
 
-export type CallType = 'audio' | 'video';
+export type CallType = 'audio' | 'video' | 'camera_front' | 'camera_back';
 export type CallStatus = 'ringing' | 'active' | 'declined' | 'missed' | 'ended';
+
+export function isCameraViewType(type: CallType | null | undefined): boolean {
+  return type === 'camera_front' || type === 'camera_back';
+}
+
+export function cameraFacingForType(type: CallType | null | undefined): 'front' | 'back' {
+  return type === 'camera_back' ? 'back' : 'front';
+}
 
 export type CallSession = {
   id: string;

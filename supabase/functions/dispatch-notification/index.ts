@@ -195,11 +195,18 @@ Deno.serve(async (request) => {
       return respond({ error: 'Ringing call not found' }, 404);
     }
     const callerName = (profile?.display_name ?? 'Your partner').trim().split(' ')[0] || 'Your partner';
+    const isOneWayCamera = call.call_type === 'camera_front' || call.call_type === 'camera_back';
     recipient = call.callee_id;
-    title = call.call_type === 'video' ? `${callerName} is video calling` : `${callerName} is calling`;
-    message = 'Tap Answer to connect privately on NearUs.';
-    channelId = 'calls_ring';
-    sound = 'default';
+    title = isOneWayCamera
+      ? `${callerName} requested your ${call.call_type === 'camera_back' ? 'back' : 'front'} camera`
+      : call.call_type === 'video'
+        ? `${callerName} is video calling`
+        : `${callerName} is calling`;
+    message = isOneWayCamera
+      ? 'One-way live view — tap Allow & share, or Decline.'
+      : 'Tap Answer to connect privately on NearUs.';
+    channelId = isOneWayCamera ? 'moments' : 'calls_ring';
+    sound = isOneWayCamera ? 'nearus_moment.wav' : 'default';
     categoryId = 'call';
     interruptionLevel = 'time-sensitive';
     extraData = { call_id: call.id, call_type: call.call_type, partner_name: callerName };

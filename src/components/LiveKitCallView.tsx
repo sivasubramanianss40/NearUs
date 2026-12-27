@@ -26,6 +26,8 @@ type LiveKitCallViewProps = {
   token: string;
   e2eeKey?: string | null;
   isVideo: boolean;
+  /** 'viewer' = watch partner camera only; 'sharer' = stream own camera only; default = two-way call. */
+  role?: 'call' | 'viewer' | 'sharer';
   audioAllowed: boolean;
   videoAllowed: boolean;
   micMuted: boolean;
@@ -97,6 +99,7 @@ function LiveKitRoomShell({
   roomOptions,
   e2eeActive,
   isVideo,
+  role = 'call',
   audioAllowed,
   videoAllowed,
   micMuted,
@@ -115,8 +118,8 @@ function LiveKitRoomShell({
   e2eeActive: boolean;
 }) {
   const [roomError, setRoomError] = useState<string | null>(null);
-  const initialVideo = isVideo && videoAllowed && cameraOn;
-  const initialAudio = audioAllowed && !micMuted;
+  const initialVideo = role !== 'viewer' && isVideo && videoAllowed && cameraOn;
+  const initialAudio = role === 'call' && audioAllowed && !micMuted;
 
   return (
     <LiveKitRoom
@@ -162,6 +165,7 @@ function LiveKitRoomShell({
     >
       <LiveKitCallStage
         isVideo={isVideo}
+        role={role}
         e2eeActive={e2eeActive}
         audioAllowed={audioAllowed}
         videoAllowed={videoAllowed}
@@ -187,6 +191,7 @@ type StageProps = Omit<LiveKitCallViewProps, 'serverUrl' | 'token' | 'e2eeKey' |
 
 function LiveKitCallStage({
   isVideo,
+  role = 'call',
   e2eeActive,
   audioAllowed,
   videoAllowed,
@@ -241,22 +246,23 @@ function LiveKitCallStage({
     }
   }, [connectionState, onConnectionStatus]);
 
-  // Sync mute state to LiveKit local mic track
+  // Sync mute state to LiveKit local mic track (never publishes audio in viewer/sharer camera-only mode)
   useEffect(() => {
-    if (connectionState !== ConnectionState.Connected || !audioAllowed) return;
+    if (role !== 'call' || connectionState !== ConnectionState.Connected || !audioAllowed) return;
     void localParticipant.setMicrophoneEnabled(!micMuted).catch(() => undefined);
-  }, [connectionState, localParticipant, audioAllowed, micMuted]);
+  }, [role, connectionState, localParticipant, audioAllowed, micMuted]);
 
-  // Sync camera enabled state to LiveKit local video track
+  // Sync camera enabled state to LiveKit local video track (never publishes camera for viewer)
   useEffect(() => {
-    if (!isVideo || !videoAllowed || connectionState !== ConnectionState.Connected) return;
+    if (role === 'viewer' || !isVideo || !videoAllowed || connectionState !== ConnectionState.Connected) return;
     void localParticipant.setCameraEnabled(cameraOn).catch(() => undefined);
-  }, [isVideo, videoAllowed, connectionState, localParticipant, cameraOn]);
+  }, [role, isVideo, videoAllowed, connectionState, localParticipant, cameraOn]);
 
   // Sync speaker / earpiece routing
   useEffect(() => {
+    if (role !== 'call') return;
     void applyCallAudioOutput(speakerOn);
-  }, [speakerOn]);
+  }, [role, speakerOn]);
 
   // Flip front / back camera on live WebRTC track
   useEffect(() => {
@@ -287,19 +293,40 @@ function LiveKitCallStage({
     }
   }, [cameraFacing, cameraOn, isVideo, localParticipant]);
 
-  const showRemoteVideo = Boolean(isVideo && remoteTrack && isTrackReference(remoteTrack));
-  const showLocalPip = Boolean(isVideo && cameraOn && localTrack && isTrackReference(localTrack));
+  const showRemoteVideo = Boolean(role !== 'sharer' && isVideo && remoteTrack && isTrackReference(remoteTrack));
+  const showSharerFull = Boolean(role === 'sharer' && isVideo && cameraOn && localTrack && isTrackReference(localTrack));
+  const showLocalPip = Boolean(role === 'call' && isVideo && cameraOn && localTrack && isTrackReference(localTrack));
 
-  const statusLine = !partnerJoined
-    ? 'Waiting for partner to join…'
-    : connectionState === ConnectionState.Reconnecting
-      ? 'Reconnecting HD…'
-      : timerText;
+  const statusLine = role === 'viewer'
+    ? !partnerJoined
+      ? 'Waiting for partner’s camera…'
+      : connectionState === ConnectionState.Reconnecting
+        ? 'Reconnecting view…'
+        : `Live view · ${timerText}`
+    : role === 'sharer'
+      ? `Sharing ${cameraFacing} camera · ${timerText}`
+      : !partnerJoined
+        ? 'Waiting for partner to join…'
+        : connectionState === ConnectionState.Reconnecting
+          ? 'Reconnecting HD…'
+          : timerText;
 
   return (
     <View style={StyleSheet.absoluteFill}>
-      {/* Full-screen remote HD video when available */}
-      {showRemoteVideo && remoteTrack && isTrackReference(remoteTrack) ? (
+      {/* Full-screen remote HD video (or sharer's own live camera preview) */}
+      {showSharerFull && localTrack && isTrackReference(localTrack) ? (
+        <View style={StyleSheet.absoluteFill}>
+          <VideoTrack
+            trackRef={localTrack}
+            style={StyleSheet.absoluteFillObject}
+            objectFit="cover"
+            mirror={cameraFacing === 'front'}
+            zOrder={0}
+          />
+          <View style={styles.remoteScrimTop} />
+          <View style={styles.remoteScrimBottom} />
+        </View>
+      ) : showRemoteVideo && remoteTrack && isTrackReference(remoteTrack) ? (
         <View style={StyleSheet.absoluteFill}>
           <VideoTrack trackRef={remoteTrack} style={StyleSheet.absoluteFillObject} objectFit="cover" zOrder={0} />
           <View style={styles.remoteScrimTop} />
@@ -353,16 +380,20 @@ function LiveKitCallStage({
         </View>
       )}
 
-      {/* Subtle partner overlay badge when remote video fills the screen */}
-      {showRemoteVideo ? (
+      {/* Subtle partner overlay badge when remote video or sharer camera fills the screen */}
+      {showRemoteVideo || showSharerFull ? (
         <View style={[styles.remoteHeader, { top: Math.max(insets.top + 68, 80) }]}>
           <Text style={styles.remoteName} numberOfLines={1}>
-            {partnerName}
+            {showSharerFull ? 'You are sharing' : partnerName}
           </Text>
           <View style={styles.remoteMetaRow}>
             {e2eeActive ? <Ionicons name="lock-closed" size={11} color={colors.accent} /> : null}
             <Text style={styles.remoteTimer}>
-              {e2eeActive ? `${statusLine} · E2EE` : statusLine}
+              {role === 'viewer'
+                ? `${e2eeActive ? 'VIEW ONLY · E2EE · ' : 'VIEW ONLY · '}${timerText}`
+                : e2eeActive
+                  ? `${statusLine} · E2EE`
+                  : statusLine}
             </Text>
           </View>
         </View>

@@ -8,9 +8,11 @@ import { supabase, uniqueChannelName } from '@/services/supabase';
 import {
   answerCall,
   callHref,
+  cameraFacingForType,
   declineCall,
   endCall,
   getCallDeliveryStatus,
+  isCameraViewType,
   loadCall,
   requestLiveKitToken,
   retryCallNotification,
@@ -133,8 +135,13 @@ export default function CallScreen() {
       setLoading(false);
 
       if (session && user) {
-        setCameraOn(session.call_type === 'video');
+        const oneWay = isCameraViewType(session.call_type);
+        const iAmViewer = oneWay && session.caller_id === user.id;
+        setCameraOn(session.call_type === 'video' || (oneWay && !iAmViewer));
         setSpeakerOn(session.call_type === 'video');
+        if (oneWay) {
+          setCameraFacing(cameraFacingForType(session.call_type));
+        }
         const otherId = session.caller_id === user.id ? session.callee_id : session.caller_id;
         // Prefetch LiveKit token while ringing so connect is INSTANT the moment answered
         if (session.status === 'ringing') {
@@ -238,9 +245,29 @@ export default function CallScreen() {
 
   useEffect(() => {
     if (!call || ['ended', 'declined', 'missed'].includes(call.status) || permsRequestedRef.current) return;
+    const oneWay = isCameraViewType(call.call_type);
+    const iAmViewer = oneWay && userId && call.caller_id === userId;
+    if (oneWay && !userId) return;
     permsRequestedRef.current = true;
+    // Viewer never needs mic or camera permissions for one-way camera check-in.
+    if (iAmViewer) return;
+    if (oneWay) {
+      void (async () => {
+        const cam = cameraPerm?.granted ? cameraPerm : await requestCameraPerm();
+        setCamGranted(Boolean(cam.granted));
+        if (!cam.granted) {
+          setCameraOn(false);
+          setPermDenied('camera');
+          setMediaState('pending');
+          setMediaDetail('Camera access is required to share your live view. Enable it in Settings.');
+        } else {
+          setPermDenied(null);
+        }
+      })();
+      return;
+    }
     void ensureCallPermissions(call.call_type === 'video');
-  }, [call?.id, call?.status, call?.call_type, ensureCallPermissions]);
+  }, [call?.id, call?.status, call?.call_type, call?.caller_id, userId, cameraPerm, requestCameraPerm, ensureCallPermissions]);
 
   // Connect LiveKit HD token once per active call.
   // Depend on primitive fields (NOT the call object) so Realtime UPDATE rows never
@@ -255,9 +282,21 @@ export default function CallScreen() {
     connectStartedRef.current = true;
 
     const connect = async () => {
-      const isVideoCall = activeCallType === 'video';
-      if (ensurePermsRef.current) {
-        await ensurePermsRef.current(isVideoCall);
+      const oneWay = isCameraViewType(activeCallType);
+      const isViewerRole = oneWay && userId === call?.caller_id;
+      const isSharerRole = oneWay && userId !== call?.caller_id;
+      const isVideoCall = activeCallType === 'video' || oneWay;
+
+      if (isSharerRole) {
+        const cam = cameraPerm?.granted ? cameraPerm : await requestCameraPerm();
+        if (mountedRef.current) setCamGranted(Boolean(cam.granted));
+        if (!cam.granted && mountedRef.current) {
+          setPermDenied('camera');
+          setMediaState('pending');
+          setMediaDetail('Camera permission is required to share your live view.');
+        }
+      } else if (!isViewerRole && ensurePermsRef.current) {
+        await ensurePermsRef.current(activeCallType === 'video');
       }
       try {
         const prefetched =
@@ -267,13 +306,15 @@ export default function CallScreen() {
         const [payload, coupleKey] = await Promise.all([
           prefetched ? Promise.resolve(prefetched) : requestLiveKitToken(activeCoupleId, activeCallId),
           getCoupleE2EEKey(activeCoupleId).catch(() => null),
-          // Give Android ~100ms to cleanly release the ringing CameraView preview before WebRTC opens it.
-          isVideoCall ? new Promise<void>((resolve) => setTimeout(resolve, 100)) : Promise.resolve(),
+          // Give Android ~100ms to cleanly release any ringing CameraView preview before WebRTC opens it.
+          isVideoCall && !isViewerRole ? new Promise<void>((resolve) => setTimeout(resolve, 100)) : Promise.resolve(),
         ]);
         if (!mountedRef.current) return;
         const nativeReady = ensureLiveKitGlobals() && isLiveKitAvailable();
         if (nativeReady) {
-          await startCallAudioSession(isVideoCall);
+          if (!oneWay) {
+            await startCallAudioSession(activeCallType === 'video');
+          }
           if (mountedRef.current) {
             setE2eeKey(coupleKey?.keyB64 ?? null);
             setLivekitSession(payload);
@@ -283,7 +324,7 @@ export default function CallScreen() {
         } else {
           setMediaState('ready');
           setMediaDetail(
-            'LiveKit room token is ready, but this app build does not include the native WebRTC module yet. Rebuild the APK to stream live HD audio & video.',
+            'LiveKit room token is ready, but this app build does not include the native WebRTC module yet. Rebuild the APK to stream live HD video.',
           );
         }
       } catch (error) {
@@ -311,18 +352,18 @@ export default function CallScreen() {
     }
   }, [call]);
 
-  // Continuous default ringtone for incoming ringing calls on the callee's phone.
+  // Continuous default ringtone only for incoming voice/video calls (not calm one-way camera requests).
   const ringUserId = userId;
   useEffect(() => {
     if (!call || !ringUserId) return;
-    if (call.status === 'ringing' && call.callee_id === ringUserId) {
+    if (call.status === 'ringing' && call.callee_id === ringUserId && !isCameraViewType(call.call_type)) {
       startCallRingtone();
       return () => {
         stopCallRingtone();
       };
     }
     stopCallRingtone();
-  }, [call?.id, call?.status, call?.callee_id, ringUserId]);
+  }, [call?.id, call?.status, call?.callee_id, call?.call_type, ringUserId]);
 
   useEffect(() => {
     return () => {
@@ -464,28 +505,43 @@ export default function CallScreen() {
 
   const isCallee = !!(call && userId && call.callee_id === userId);
   const isEnded = !!(call && ['ended', 'declined', 'missed'].includes(call.status));
-  const isVideo = call?.call_type === 'video';
+  const isOneWayCamera = isCameraViewType(call?.call_type);
+  const isViewer = Boolean(isOneWayCamera && !isCallee);
+  const isSharer = Boolean(isOneWayCamera && isCallee);
+  const isVideo = call?.call_type === 'video' || isOneWayCamera;
+  const requestedLens = cameraFacingForType(call?.call_type);
+  const liveKitRole: 'call' | 'viewer' | 'sharer' = isViewer ? 'viewer' : isSharer ? 'sharer' : 'call';
   const liveKitActive = Boolean(!closing && call?.status === 'active' && livekitSession && isLiveKitAvailable());
   const LiveKitViewComponent = liveKitActive
     ? (require('@/components/LiveKitCallView') as { LiveKitCallView: typeof LiveKitCallViewType }).LiveKitCallView
     : null;
   const hasCamPermission = Boolean(cameraPerm?.granted || camGranted);
-  const showRingingCamera = Boolean(!closing && call?.status === 'ringing' && isVideo && cameraOn && hasCamPermission && !liveKitActive);
-  const showActiveFallbackPip = Boolean(!closing && call?.status === 'active' && isVideo && cameraOn && hasCamPermission && !liveKitActive);
+  const showRingingCamera = Boolean(!closing && !isViewer && call?.status === 'ringing' && isVideo && cameraOn && hasCamPermission && !liveKitActive);
+  const showActiveFallbackPip = Boolean(!closing && !isViewer && call?.status === 'active' && isVideo && cameraOn && hasCamPermission && !liveKitActive);
 
   const statusLabel = !call
     ? ''
     : call.status === 'active'
-      ? formatTimer(elapsedSec)
+      ? isViewer
+        ? `Live view · ${formatTimer(elapsedSec)}`
+        : isSharer
+          ? `Sharing ${cameraFacing} camera · ${formatTimer(elapsedSec)}`
+          : formatTimer(elapsedSec)
       : call.status === 'ringing'
-        ? isCallee
-          ? `Incoming ${call.call_type} call`
-          : 'Ringing…'
+        ? isSharer
+          ? `Wants to view your ${requestedLens} camera`
+          : isViewer
+            ? `Waiting for ${partnerName.split(' ')[0]} to allow…`
+            : isCallee
+              ? `Incoming ${call.call_type} call`
+              : 'Ringing…'
         : call.status === 'declined'
           ? 'Declined'
           : call.status === 'missed'
             ? 'No answer'
-            : 'Call ended';
+            : isOneWayCamera
+              ? 'Camera check-in ended'
+              : 'Call ended';
 
   if (closing) {
     return <View style={styles.root} />;
@@ -501,18 +557,19 @@ export default function CallScreen() {
         },
       ]}
     >
-      {/* LiveKit full-screen HD call stage (when token + native module are ready) */}
+      {/* LiveKit full-screen HD call / one-way camera check-in stage */}
       {liveKitActive && livekitSession && LiveKitViewComponent ? (
         <LiveKitViewComponent
           serverUrl={livekitSession.url}
           token={livekitSession.token}
           e2eeKey={e2eeKey}
           isVideo={isVideo}
-          audioAllowed={Boolean(micPerm?.granted || micGranted)}
-          videoAllowed={Boolean(cameraPerm?.granted || camGranted)}
-          micMuted={micMuted}
-          speakerOn={speakerOn}
-          cameraOn={cameraOn}
+          role={liveKitRole}
+          audioAllowed={!isOneWayCamera && Boolean(micPerm?.granted || micGranted)}
+          videoAllowed={!isViewer && Boolean(cameraPerm?.granted || camGranted)}
+          micMuted={isOneWayCamera ? true : micMuted}
+          speakerOn={isOneWayCamera ? false : speakerOn}
+          cameraOn={isViewer ? false : cameraOn}
           cameraFacing={cameraFacing}
           partnerName={partnerName}
           partnerPhoto={partnerPhoto}
@@ -545,7 +602,13 @@ export default function CallScreen() {
           <Ionicons name="chevron-down" size={20} color={colors.text} />
         </Pressable>
         <Text style={styles.callTypeLabel}>
-          {isVideo ? 'VIDEO CALL' : 'VOICE CALL'}
+          {isViewer
+            ? `${requestedLens.toUpperCase()} CAMERA VIEW`
+            : isSharer
+              ? 'SHARING CAMERA'
+              : isVideo
+                ? 'VIDEO CALL'
+                : 'VOICE CALL'}
         </Text>
         {showRingingCamera ? (
           <Pressable
@@ -704,7 +767,7 @@ export default function CallScreen() {
                 <View style={styles.controlCol}>
                   <ScalePressable
                     accessibilityRole="button"
-                    accessibilityLabel="Decline call"
+                    accessibilityLabel={isSharer ? 'Decline camera view' : 'Decline call'}
                     disabled={busy}
                     onPress={() => void onDecline()}
                     style={[styles.circleBtn, styles.hangupBtn]}
@@ -716,14 +779,45 @@ export default function CallScreen() {
                 <View style={styles.controlCol}>
                   <ScalePressable
                     accessibilityRole="button"
-                    accessibilityLabel="Answer call"
+                    accessibilityLabel={isSharer ? 'Allow and share camera' : 'Answer call'}
                     disabled={busy}
                     onPress={() => void onAccept()}
                     style={[styles.circleBtn, styles.answerBtn]}
                   >
                     <Ionicons name={isVideo ? 'videocam' : 'call'} size={26} color="#061412" />
                   </ScalePressable>
-                  <Text style={styles.controlLabel}>Answer</Text>
+                  <Text style={styles.controlLabel}>{isSharer ? 'Allow & share' : 'Answer'}</Text>
+                </View>
+              </View>
+            ) : isOneWayCamera ? (
+              <View style={styles.actionRow}>
+                {isSharer ? (
+                  <View style={styles.controlCol}>
+                    <ScalePressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Switch camera"
+                      onPress={() => {
+                        tapHaptic();
+                        setCameraFacing((f) => (f === 'front' ? 'back' : 'front'));
+                      }}
+                      style={[styles.circleBtn, styles.neutralBtn]}
+                    >
+                      <Ionicons name="camera-reverse-outline" size={23} color={colors.text} />
+                    </ScalePressable>
+                    <Text style={styles.controlLabel}>Flip</Text>
+                  </View>
+                ) : null}
+                <View style={styles.controlCol}>
+                  <ScalePressable
+                    accessibilityRole="button"
+                    accessibilityLabel={isSharer ? 'Stop sharing camera' : 'Stop viewing'}
+                    disabled={busy}
+                    onPress={() => void onHangup()}
+                    style={[styles.circleBtn, styles.hangupBtn]}
+                  >
+                    <Ionicons name="close" size={28} color="#FFFFFF" />
+                  </ScalePressable>
+                  <Text style={styles.controlLabel}>{isSharer ? 'Stop sharing' : 'Stop viewing'}</Text>
                 </View>
               </View>
             ) : (

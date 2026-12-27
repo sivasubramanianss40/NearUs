@@ -185,7 +185,7 @@ const FeedRow = memo(function FeedRow({
     >
       <View style={[styles.rowIcon, isMissed && styles.rowIconDanger]}>
         <Ionicons
-          name={call.call_type === 'video' ? 'videocam-outline' : 'call-outline'}
+          name={call.call_type === 'audio' ? 'call-outline' : 'videocam-outline'}
           size={18}
           color={isMissed ? colors.dangerText : '#DCE6E2'}
         />
@@ -193,7 +193,11 @@ const FeedRow = memo(function FeedRow({
       <View style={styles.rowBody}>
         <View style={styles.rowHead}>
           <Text style={styles.rowTitle} numberOfLines={1}>
-            {call.call_type === 'video' ? 'Video call' : 'Voice call'}
+            {call.call_type === 'camera_front' || call.call_type === 'camera_back'
+              ? 'Camera check-in'
+              : call.call_type === 'video'
+                ? 'Video call'
+                : 'Voice call'}
             {item.fromPartner ? ` from ${firstName}` : ` to ${firstName}`}
           </Text>
           <Text style={styles.rowTime}>{formatRelativeTime(call.started_at)}</Text>

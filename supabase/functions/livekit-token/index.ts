@@ -58,10 +58,12 @@ Deno.serve(async (request) => {
   }
 
   let room = `nearus-${couple.id}`;
+  let canPublish = true;
+  let canSubscribe = true;
   if (body.call_id) {
     const { data: call } = await admin
       .from('call_sessions')
-      .select('id,couple_id,caller_id,callee_id,room_name,status')
+      .select('id,couple_id,caller_id,callee_id,call_type,room_name,status')
       .eq('id', body.call_id)
       .maybeSingle();
     if (
@@ -73,9 +75,15 @@ Deno.serve(async (request) => {
       return respond({ error: 'Active call session not found' }, 403);
     }
     room = call.room_name;
+    // Enforce true one-way permissions at the LiveKit SFU layer for camera check-ins.
+    if (call.call_type === 'camera_front' || call.call_type === 'camera_back') {
+      const isRequester = auth.user.id === call.caller_id;
+      canPublish = !isRequester;
+      canSubscribe = isRequester;
+    }
   }
 
   const token = new AccessToken(livekitKey, livekitSecret, { identity: auth.user.id, ttl: '5m' });
-  token.addGrant({ roomJoin: true, room, canPublish: true, canSubscribe: true });
+  token.addGrant({ roomJoin: true, room, canPublish, canSubscribe });
   return respond({ url: livekitUrl, token: await token.toJwt(), room, expires_in: 300 });
 });

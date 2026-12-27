@@ -208,12 +208,13 @@ export default function LiveScreen() {
       router.push(CONNECT_ROUTE);
       return;
     }
-    const mineEnabled = type === 'video'
+    const isCamReq = type === 'video' || type === 'camera_front' || type === 'camera_back';
+    const mineEnabled = isCamReq
       ? liveState.mine.live_camera_checkin_enabled
       : liveState.mine.live_audio_checkin_enabled;
     if (!mineEnabled) {
       Alert.alert(
-        type === 'video' ? 'Enable camera check-in' : 'Enable audio check-in',
+        isCamReq ? 'Enable camera check-in' : 'Enable audio check-in',
         'Turn on this permission in Settings first. Both partners must opt in before starting live check-ins.',
         [
           { text: 'Not now', style: 'cancel' },
@@ -223,14 +224,14 @@ export default function LiveScreen() {
       return;
     }
     const partnerExplicitlyOff = liveState.partner !== null && (
-      type === 'video'
+      isCamReq
         ? !liveState.partner.live_camera_checkin_enabled
         : !liveState.partner.live_audio_checkin_enabled
     );
     if (partnerExplicitlyOff) {
       Alert.alert(
         `Waiting on ${firstNamePartner}`,
-        `Ask ${firstNamePartner} to turn on ${type === 'video' ? 'Camera check-in' : 'Audio check-in'} in Settings so both of you have opted in.`,
+        `Ask ${firstNamePartner} to turn on ${isCamReq ? 'Camera check-in' : 'Audio check-in'} in Settings so both of you have opted in.`,
       );
       return;
     }
@@ -239,13 +240,13 @@ export default function LiveScreen() {
     try {
       const wasPreviewOpen = previewOpen;
       setPreviewOpen(false);
-      if (type === 'video' && wasPreviewOpen) {
+      if (isCamReq && wasPreviewOpen) {
         // Let Android cleanly release the inline CameraView before /call opens it.
         await new Promise<void>((resolve) => setTimeout(resolve, 80));
       }
       const callId = await startCall(type);
       successHaptic();
-      router.push(callHref(callId, type === 'video' ? facing : undefined));
+      router.push(callHref(callId, isCamReq ? facing : undefined));
     } catch (error) {
       Alert.alert('Could not start check-in', error instanceof Error ? error.message : 'Please try again.');
     } finally {
@@ -390,7 +391,7 @@ export default function LiveScreen() {
                 </View>
                 <View style={styles.flex}>
                   <Text style={styles.cardTitle}>Camera check-in</Text>
-                  <Text style={styles.cardSub}>Front & back · visible live request</Text>
+                  <Text style={styles.cardSub}>One-way live view · your mic & camera stay off</Text>
                 </View>
                 <StatusChip label={camStatus} active={liveState.mutualCamera} />
               </View>
@@ -440,13 +441,15 @@ export default function LiveScreen() {
               <ScalePressable
                 accessibilityRole="button"
                 disabled={busyAction !== null}
-                onPress={() => void handleStartCheckin('video')}
+                onPress={() => void handleStartCheckin(facing === 'back' ? 'camera_back' : 'camera_front')}
                 containerStyle={styles.fullWidth}
                 style={styles.primaryBtn}
               >
                 <Ionicons name="videocam-outline" size={17} color={colors.accent} />
                 <Text style={styles.primaryBtnText}>
-                  {busyAction === 'video' ? 'Requesting…' : `Request video check-in`}
+                  {busyAction === 'camera_front' || busyAction === 'camera_back'
+                    ? 'Requesting…'
+                    : `Request ${facing} camera view`}
                 </Text>
               </ScalePressable>
             </View>
