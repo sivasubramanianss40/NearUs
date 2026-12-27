@@ -259,11 +259,11 @@ function LiveKitCallStage({
     void localParticipant.setCameraEnabled(cameraOn).catch(() => undefined);
   }, [role, isVideo, videoAllowed, connectionState, localParticipant, cameraOn]);
 
-  // Sync speaker / earpiece routing
+  // Sync speaker / earpiece routing (also enabled for one-way audio check-in listener)
   useEffect(() => {
-    if (role !== 'call') return;
+    if (role !== 'call' && !(role === 'viewer' && !isVideo)) return;
     void applyCallAudioOutput(speakerOn);
-  }, [role, speakerOn]);
+  }, [role, isVideo, speakerOn]);
 
   // Flip front / back camera on live WebRTC track
   useEffect(() => {

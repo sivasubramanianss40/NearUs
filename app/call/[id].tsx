@@ -310,20 +310,24 @@ export default function CallScreen() {
       const isVideoCall = activeCallType === 'video' || oneWayCam;
 
       if (isSharerRole && oneWayCam) {
-        const cam = cameraPerm?.granted ? cameraPerm : await requestCameraPerm();
-        if (mountedRef.current) setCamGranted(Boolean(cam.granted));
-        if (!cam.granted && mountedRef.current) {
-          setPermDenied('camera');
-          setMediaState('pending');
-          setMediaDetail('Camera permission is required to share your live view.');
+        if (!camGranted && !cameraPerm?.granted) {
+          const cam = await requestCameraPerm();
+          if (mountedRef.current) setCamGranted(Boolean(cam.granted));
+          if (!cam.granted && mountedRef.current) {
+            setPermDenied('camera');
+            setMediaState('pending');
+            setMediaDetail('Camera permission is required to share your live view.');
+          }
         }
       } else if (isSharerRole && oneWayAud) {
-        const mic = micPerm?.granted ? micPerm : await requestMicPerm();
-        if (mountedRef.current) setMicGranted(Boolean(mic.granted));
-        if (!mic.granted && mountedRef.current) {
-          setPermDenied('mic');
-          setMediaState('pending');
-          setMediaDetail('Microphone permission is required to share your audio check-in.');
+        if (!micGranted && !micPerm?.granted) {
+          const mic = await requestMicPerm();
+          if (mountedRef.current) setMicGranted(Boolean(mic.granted));
+          if (!mic.granted && mountedRef.current) {
+            setPermDenied('mic');
+            setMediaState('pending');
+            setMediaDetail('Microphone permission is required to share your audio check-in.');
+          }
         }
       } else if (!isViewerRole && ensurePermsRef.current) {
         await ensurePermsRef.current(activeCallType === 'video');
