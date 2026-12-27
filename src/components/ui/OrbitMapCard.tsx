@@ -373,6 +373,7 @@ export function OrbitMapCard({
           <Image
             key={`${tile.key}-base`}
             source={{ uri: tile.baseUrl }}
+            fadeDuration={80}
             style={[styles.tile, { left: tile.left, top: tile.top, width: tile.size, height: tile.size }]}
             resizeMode="cover"
           />
@@ -382,6 +383,7 @@ export function OrbitMapCard({
             <Image
               key={`${tile.key}-ov`}
               source={{ uri: tile.overlayUrl }}
+              fadeDuration={80}
               style={[styles.overlayTile, { left: tile.left, top: tile.top, width: tile.size, height: tile.size }]}
               resizeMode="cover"
             />

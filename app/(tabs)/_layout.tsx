@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Easing, Keyboard, PanResponder, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { Tabs, router, usePathname, type Href } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { BottomTabBarProps } from '@react-navigation/bottom-tabs';
 import { NavIcon, type NavIconName } from '@/components/ui/NavIcon';
-import { NavbarSnowCap, HomeSnowfallOverlay, type SnowTouchEvent } from '@/components/ui/MomentSnowfall';
+import { NavbarSnowCap, HomeSnowfallOverlay, emitSnowWind } from '@/components/ui/MomentSnowfall';
 import { sendHeartbeat } from '@/services/pairing';
 import { readCachedAccount } from '@/services/sessionCache';
 import { successHaptic, tapHaptic } from '@/services/haptics';
@@ -99,10 +99,8 @@ function FloatingTabBar({
   state,
   navigation,
   onNavigateRef,
-  windEvent,
 }: BottomTabBarProps & {
   onNavigateRef: React.MutableRefObject<((name: string) => void) | null>;
-  windEvent: SnowTouchEvent | null;
 }) {
   useEffect(() => {
     onNavigateRef.current = (name: string) => {
@@ -160,7 +158,6 @@ function FloatingTabBar({
         height={Math.max(height, 780)}
         width={width}
         bottomInset={0}
-        windEvent={windEvent}
       />
 
       {!keyboardOpen ? (
@@ -240,27 +237,33 @@ export default function TabsLayout() {
   const keyboardOpenRef = useRef(false);
   const swipedRef = useRef(false);
   const navigateRef = useRef<((name: string) => void) | null>(null);
-  const [windEvent, setWindEvent] = useState<SnowTouchEvent | null>(null);
   const windSeqRef = useRef(0);
   const lastTouchRef = useRef<{ x: number; y: number; t: number } | null>(null);
 
-  const handleSnowTouchMove = (evt: { nativeEvent: { pageX: number; pageY: number } }) => {
+  const handleSnowTouchMove = useCallback((evt: { nativeEvent: { pageX: number; pageY: number } }) => {
     const { pageX: x, pageY: y } = evt.nativeEvent;
     const now = Date.now();
     const prev = lastTouchRef.current;
-    // Throttle wind impulses (~55ms) so scrolling & gestures stay silky 60fps
-    if (prev && now - prev.t < 55) return;
+    // Throttle wind impulses (~65ms) and emit directly via pub/sub (ZERO TabsLayout/screen re-renders!)
+    if (prev && now - prev.t < 65) return;
     const vx = prev ? x - prev.x : 0;
     const vy = prev ? y - prev.y : 0;
     lastTouchRef.current = { x, y, t: now };
     if (Math.hypot(vx, vy) < 3) return;
     windSeqRef.current += 1;
-    setWindEvent({ x, y, vx, vy, seq: windSeqRef.current });
-  };
+    emitSnowWind({ x, y, vx, vy, seq: windSeqRef.current });
+  }, []);
 
-  const handleSnowTouchEnd = () => {
+  const handleSnowTouchEnd = useCallback(() => {
     lastTouchRef.current = null;
-  };
+  }, []);
+
+  const renderTabBar = useCallback(
+    (props: BottomTabBarProps) => (
+      <FloatingTabBar {...props} onNavigateRef={navigateRef} />
+    ),
+    [],
+  );
 
   useEffect(() => {
     currentIdxRef.current = swipeIndexForPath(pathname);
@@ -330,9 +333,7 @@ export default function TabsLayout() {
     >
       <Tabs
         detachInactiveScreens={false}
-        tabBar={(props) => (
-          <FloatingTabBar {...props} onNavigateRef={navigateRef} windEvent={windEvent} />
-        )}
+        tabBar={renderTabBar}
         screenOptions={{
           headerShown: false,
           lazy: false,

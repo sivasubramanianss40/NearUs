@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Animated, Easing, PanResponder, StyleSheet, View } from 'react-native';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { Animated, AppState, Easing, PanResponder, StyleSheet, View } from 'react-native';
 import Svg, { Defs, LinearGradient, Path, Stop } from 'react-native-svg';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { tapHaptic } from '@/services/haptics';
@@ -11,6 +11,21 @@ export type SnowTouchEvent = {
   vy: number;
   seq: number;
 };
+
+type WindListener = (evt: SnowTouchEvent) => void;
+const windListeners = new Set<WindListener>();
+
+/** Emits a breeze impulse straight to subscribed flakes with ZERO React parent re-renders. */
+export function emitSnowWind(evt: SnowTouchEvent): void {
+  windListeners.forEach((fn) => fn(evt));
+}
+
+function subscribeSnowWind(listener: WindListener): () => void {
+  windListeners.add(listener);
+  return () => {
+    windListeners.delete(listener);
+  };
+}
 
 type FlakeSpec = {
   id: number;
@@ -53,34 +68,26 @@ const FALLING_FLAKES: FlakeSpec[] = [
   { id: 25, leftPct: 73, size: 2.9, opacity: 0.56, duration: 13400, delay: 10800, driftX: -16, tint: '#FFFFFF' },
 ];
 
-function SingleFlake({
+const SingleFlake = memo(function SingleFlake({
   spec,
   fallHeight,
   screenWidth,
-  windEvent,
 }: {
   spec: FlakeSpec;
   fallHeight: number;
   screenWidth: number;
-  windEvent: SnowTouchEvent | null;
 }) {
   const prog = useRef(new Animated.Value(0)).current;
   const pushX = useRef(new Animated.Value(0)).current;
   const pushY = useRef(new Animated.Value(0)).current;
-  const progValRef = useRef(0);
-  const lastSeqRef = useRef(0);
-
-  useEffect(() => {
-    const id = prog.addListener(({ value }) => {
-      progValRef.current = value;
-    });
-    return () => prog.removeListener(id);
-  }, [prog]);
+  const cycleStartRef = useRef(Date.now() + spec.delay);
+  const animatingWindRef = useRef(false);
 
   useEffect(() => {
     let active = true;
     const loopOnce = () => {
       if (!active) return;
+      cycleStartRef.current = Date.now();
       prog.setValue(0);
       Animated.timing(prog, {
         toValue: 1,
@@ -92,6 +99,7 @@ function SingleFlake({
       });
     };
 
+    cycleStartRef.current = Date.now() + spec.delay;
     prog.setValue(0);
     Animated.timing(prog, {
       toValue: 1,
@@ -109,56 +117,61 @@ function SingleFlake({
     };
   }, [prog, spec.duration, spec.delay]);
 
-  // React to nearby finger swipes like a real gentle breeze parting the snowflakes
+  // Pure pub/sub wind reaction: 0 idle JS callbacks/sec (was ~1,560/sec with prog.addListener!).
   useEffect(() => {
-    if (!windEvent || windEvent.seq === lastSeqRef.current) return;
-    lastSeqRef.current = windEvent.seq;
+    return subscribeSnowWind((windEvent) => {
+      const elapsed = Date.now() - cycleStartRef.current;
+      if (elapsed < 0) return; // Still waiting for initial delay.
+      const progress = Math.min(1, Math.max(0, elapsed / spec.duration));
+      const flakeX = (spec.leftPct / 100) * screenWidth;
+      const flakeY = -18 + progress * (fallHeight + 18);
+      const dx = flakeX - windEvent.x;
+      const dy = flakeY - windEvent.y;
+      const dist = Math.hypot(dx, dy);
+      const radius = 128;
+      if (dist > radius || animatingWindRef.current) return;
 
-    const flakeX = (spec.leftPct / 100) * screenWidth;
-    const flakeY = -18 + progValRef.current * (fallHeight + 18);
-    const dx = flakeX - windEvent.x;
-    const dy = flakeY - windEvent.y;
-    const dist = Math.hypot(dx, dy);
-    const radius = 128;
-    if (dist > radius) return;
+      const falloff = Math.pow(1 - dist / radius, 1.35);
+      const radialPushX = dist > 1 ? (dx / dist) * 20 * falloff : 0;
+      const radialPushY = dist > 1 ? (dy / dist) * 14 * falloff : 0;
+      const impX = Math.max(-72, Math.min(72, windEvent.vx * 3.8 * falloff + radialPushX));
+      const impY = Math.max(-44, Math.min(44, windEvent.vy * 2.2 * falloff + radialPushY));
 
-    const falloff = Math.pow(1 - dist / radius, 1.35);
-    const radialPushX = dist > 1 ? (dx / dist) * 20 * falloff : 0;
-    const radialPushY = dist > 1 ? (dy / dist) * 14 * falloff : 0;
-    const impX = Math.max(-72, Math.min(72, windEvent.vx * 3.8 * falloff + radialPushX));
-    const impY = Math.max(-44, Math.min(44, windEvent.vy * 2.2 * falloff + radialPushY));
-
-    Animated.sequence([
-      Animated.parallel([
-        Animated.timing(pushX, {
-          toValue: impX,
-          duration: 240,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver: true,
-        }),
-        Animated.timing(pushY, {
-          toValue: impY,
-          duration: 240,
-          easing: Easing.out(Easing.cubic),
-          useNativeDriver: true,
-        }),
-      ]),
-      Animated.parallel([
-        Animated.timing(pushX, {
-          toValue: 0,
-          duration: 1650,
-          easing: Easing.out(Easing.quad),
-          useNativeDriver: true,
-        }),
-        Animated.timing(pushY, {
-          toValue: 0,
-          duration: 1650,
-          easing: Easing.out(Easing.quad),
-          useNativeDriver: true,
-        }),
-      ]),
-    ]).start();
-  }, [windEvent, spec.leftPct, screenWidth, fallHeight, pushX, pushY]);
+      animatingWindRef.current = true;
+      Animated.sequence([
+        Animated.parallel([
+          Animated.timing(pushX, {
+            toValue: impX,
+            duration: 240,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: true,
+          }),
+          Animated.timing(pushY, {
+            toValue: impY,
+            duration: 240,
+            easing: Easing.out(Easing.cubic),
+            useNativeDriver: true,
+          }),
+        ]),
+        Animated.parallel([
+          Animated.timing(pushX, {
+            toValue: 0,
+            duration: 1650,
+            easing: Easing.out(Easing.quad),
+            useNativeDriver: true,
+          }),
+          Animated.timing(pushY, {
+            toValue: 0,
+            duration: 1650,
+            easing: Easing.out(Easing.quad),
+            useNativeDriver: true,
+          }),
+        ]),
+      ]).start(() => {
+        animatingWindRef.current = false;
+      });
+    });
+  }, [spec.leftPct, spec.duration, screenWidth, fallHeight, pushX, pushY]);
 
   const translateY = prog.interpolate({
     inputRange: [0, 1],
@@ -194,22 +207,20 @@ function SingleFlake({
       }}
     />
   );
-}
+});
 
 /**
  * Calm, realistic slow snowfall drifting down the screen toward the navbar.
- * Reacts passively to finger swipes so you can push & swirl falling flakes like wind.
+ * Reacts passively to finger swipes via pub/sub so parent screens never re-render.
  */
-export function HomeSnowfallOverlay({
+export const HomeSnowfallOverlay = memo(function HomeSnowfallOverlay({
   height = 780,
   width = 390,
   bottomInset = 0,
-  windEvent = null,
 }: {
   height?: number;
   width?: number;
   bottomInset?: number;
-  windEvent?: SnowTouchEvent | null;
 }) {
   const reduced = useReducedMotion();
   if (reduced) return null;
@@ -223,12 +234,11 @@ export function HomeSnowfallOverlay({
           spec={flake}
           fallHeight={effectiveFall}
           screenWidth={width}
-          windEvent={windEvent}
         />
       ))}
     </View>
   );
-}
+});
 
 // ---------------------------------------------------------------------------
 // Realistic heightmap snowbank sitting flush on top of the rounded navbar pill
@@ -392,6 +402,7 @@ export function NavbarSnowCap({ barWidth }: { barWidth: number }) {
     let interval: ReturnType<typeof setInterval> | null = null;
     const startDelay = setTimeout(() => {
       interval = setInterval(() => {
+        if (AppState.currentState !== 'active') return;
         const cur = heightsRef.current.slice();
         let changed = false;
 

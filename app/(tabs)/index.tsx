@@ -497,10 +497,18 @@ export default function HomeScreen() {
     return () => sub.remove();
   }, [userId, coupleId, offlineSaved]);
 
-  // Keep "Last met" relative time fresh every 30s (Just now -> 1 min ago -> hours -> days).
+  // Keep "Last met" relative time fresh every 30s only while foregrounded; snap on resume.
   useEffect(() => {
-    const t = setInterval(() => setClockTick(Date.now()), 30_000);
-    return () => clearInterval(t);
+    const t = setInterval(() => {
+      if (AppState.currentState === 'active') setClockTick(Date.now());
+    }, 30_000);
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') setClockTick(Date.now());
+    });
+    return () => {
+      clearInterval(t);
+      sub.remove();
+    };
   }, []);
 
   useEffect(() => {
