@@ -85,19 +85,13 @@ export async function saveMyLiveCheckinPreferences(
 ): Promise<void> {
   await writeLocal(userId, next);
   if (!supabase) return;
-  try {
-    const { error } = await supabase.rpc('set_live_checkin_preferences', {
-      allow_camera: next.live_camera_checkin_enabled,
-      allow_audio: next.live_audio_checkin_enabled,
-      allow_voice: next.live_voice_drop_enabled,
-    });
-    if (error && !isMissingColumnOrRpc(error)) {
-      throw error;
-    }
-  } catch (error) {
-    if (!isMissingColumnOrRpc(error)) {
-      // Keep local preference persisted cleanly while offline or pre-migration.
-    }
+  const { error } = await supabase.rpc('set_live_checkin_preferences', {
+    allow_camera: next.live_camera_checkin_enabled,
+    allow_audio: next.live_audio_checkin_enabled,
+    allow_voice: next.live_voice_drop_enabled,
+  });
+  if (error && !isMissingColumnOrRpc(error)) {
+    throw error;
   }
 }
 

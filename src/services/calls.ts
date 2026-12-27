@@ -4,8 +4,11 @@ import { dispatchCallNotification } from '@/services/notifications';
 import { logSecurityEvent } from '@/services/security';
 
 /** Builds a typed Expo Router Href for /call/[id] even before .expo/types regenerates. */
-export function callHref(id: string): Href {
-  return { pathname: '/call/[id]', params: { id } } as unknown as Href;
+export function callHref(id: string, facing?: 'front' | 'back'): Href {
+  return {
+    pathname: '/call/[id]',
+    params: facing ? { id, facing } : { id },
+  } as unknown as Href;
 }
 
 export type CallType = 'audio' | 'video';

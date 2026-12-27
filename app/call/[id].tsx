@@ -34,8 +34,9 @@ import { Alert } from '@/services/alert';
 const RING_TIMEOUT_SEC = 45;
 
 export default function CallScreen() {
-  const { id } = useLocalSearchParams<{ id?: string }>();
+  const { id, facing: initialFacingParam } = useLocalSearchParams<{ id?: string; facing?: string }>();
   const callId = typeof id === 'string' ? id : '';
+  const initialFacing: 'front' | 'back' = initialFacingParam === 'back' ? 'back' : 'front';
   const insets = useSafeAreaInsets();
   const [cameraPerm, requestCameraPerm] = useCameraPermissions();
   const [micPerm, requestMicPerm] = useMicrophonePermissions();
@@ -47,7 +48,7 @@ export default function CallScreen() {
   const [micMuted, setMicMuted] = useState(false);
   const [speakerOn, setSpeakerOn] = useState(true);
   const [cameraOn, setCameraOn] = useState(false);
-  const [cameraFacing, setCameraFacing] = useState<'front' | 'back'>('front');
+  const [cameraFacing, setCameraFacing] = useState<'front' | 'back'>(initialFacing);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [mediaState, setMediaState] = useState<'idle' | 'ready' | 'pending'>('idle');
   const [mediaDetail, setMediaDetail] = useState<string | null>(null);
@@ -86,6 +87,7 @@ export default function CallScreen() {
     setMediaState('idle');
     setMediaDetail(null);
     setPermDenied(null);
+    setCameraFacing(initialFacing);
     setDeliveryStatus(callId ? getCallDeliveryStatus(callId) : null);
     setRetryingAlert(false);
     if (prefetchedTokenRef.current?.callId !== callId) {

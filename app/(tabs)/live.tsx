@@ -4,7 +4,7 @@ import { router, useFocusEffect, type Href } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { Ionicons } from '@expo/vector-icons';
-import { supabase } from '@/services/supabase';
+import { supabase, uniqueChannelName } from '@/services/supabase';
 import { loadPairing, sendHeartbeat } from '@/services/pairing';
 import { callHref, startCall, type CallType } from '@/services/calls';
 import {
@@ -39,6 +39,7 @@ export default function LiveScreen() {
   const insets = useSafeAreaInsets();
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
 
+  const [userId, setUserId] = useState<string | null>(null);
   const [partnerId, setPartnerId] = useState<string | null>(null);
   const [partnerName, setPartnerName] = useState<string>('your partner');
   const [hydrated, setHydrated] = useState(false);
@@ -68,6 +69,7 @@ export default function LiveScreen() {
       try {
         const cached = await readCachedAccount();
         if (!active || !cached) return;
+        setUserId(cached.userId);
         const pId = resolveCachedPartnerId(cached);
         if (pId) {
           setPartnerId(pId);
@@ -96,6 +98,7 @@ export default function LiveScreen() {
       if (!supabase) return;
       const user = await resolveConnectedUser();
       if (!user) return;
+      setUserId(user.id);
       // Only overwrite partnerId when loadPairing succeeds; keep cached state on network errors.
       try {
         const pairing = await loadPairing(user.id);
@@ -127,6 +130,35 @@ export default function LiveScreen() {
       };
     }, [refresh]),
   );
+
+  // Live-update mutual opt-in badges the instant either partner toggles Settings.
+  useEffect(() => {
+    if (!supabase || !userId || !partnerId) return;
+    const ch = supabase
+      .channel(uniqueChannelName(`live-perms:${userId}:${partnerId}`))
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'permissions', filter: `user_id=eq.${partnerId}` },
+        () => {
+          void loadMutualLiveCheckinState(userId, partnerId)
+            .then(setLiveState)
+            .catch(() => undefined);
+        },
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'permissions', filter: `user_id=eq.${userId}` },
+        () => {
+          void loadMutualLiveCheckinState(userId, partnerId)
+            .then(setLiveState)
+            .catch(() => undefined);
+        },
+      )
+      .subscribe();
+    return () => {
+      void supabase?.removeChannel(ch);
+    };
+  }, [userId, partnerId]);
 
   const handleTogglePreview = async () => {
     tapHaptic();
@@ -163,13 +195,30 @@ export default function LiveScreen() {
       );
       return;
     }
+    const partnerExplicitlyOff = liveState.partner !== null && (
+      type === 'video'
+        ? !liveState.partner.live_camera_checkin_enabled
+        : !liveState.partner.live_audio_checkin_enabled
+    );
+    if (partnerExplicitlyOff) {
+      Alert.alert(
+        `Waiting on ${firstNamePartner}`,
+        `Ask ${firstNamePartner} to turn on ${type === 'video' ? 'Camera check-in' : 'Audio check-in'} in Settings so both of you have opted in.`,
+      );
+      return;
+    }
     tapHaptic();
     setBusyAction(type);
     try {
+      const wasPreviewOpen = previewOpen;
       setPreviewOpen(false);
+      if (type === 'video' && wasPreviewOpen) {
+        // Let Android cleanly release the inline CameraView before /call opens it.
+        await new Promise<void>((resolve) => setTimeout(resolve, 120));
+      }
       const callId = await startCall(type);
       successHaptic();
-      router.push(callHref(callId));
+      router.push(callHref(callId, type === 'video' ? facing : undefined));
     } catch (error) {
       Alert.alert('Could not start check-in', error instanceof Error ? error.message : 'Please try again.');
     } finally {
@@ -193,6 +242,13 @@ export default function LiveScreen() {
       );
       return;
     }
+    if (liveState.partner !== null && !liveState.partner.live_voice_drop_enabled) {
+      Alert.alert(
+        `Waiting on ${firstNamePartner}`,
+        `Ask ${firstNamePartner} to turn on Quick voice drop in Settings so both of you have opted in.`,
+      );
+      return;
+    }
     tapHaptic();
     setBusyAction(id);
     try {
@@ -209,18 +265,18 @@ export default function LiveScreen() {
   const camStatus = liveState.mutualCamera
     ? 'Mutual'
     : liveState.mine.live_camera_checkin_enabled
-      ? 'Waiting on partner'
-      : 'Off in Settings';
+      ? 'Waiting'
+      : 'Off';
   const audioStatus = liveState.mutualAudio
     ? 'Mutual'
     : liveState.mine.live_audio_checkin_enabled
-      ? 'Waiting on partner'
-      : 'Off in Settings';
+      ? 'Waiting'
+      : 'Off';
   const voiceStatus = liveState.mutualVoice
     ? 'Mutual'
     : liveState.mine.live_voice_drop_enabled
-      ? 'Waiting on partner'
-      : 'Off in Settings';
+      ? 'Waiting'
+      : 'Off';
 
   return (
     <View style={styles.root}>

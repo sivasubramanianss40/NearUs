@@ -357,9 +357,18 @@ export default function SettingsScreen() {
   async function toggleLivePref(patch: Partial<LiveCheckinPreferences>) {
     if (!userId || busy) return;
     tapHaptic();
+    const prev = livePrefs;
     const next = { ...livePrefs, ...patch };
     setLivePrefs(next);
-    await saveMyLiveCheckinPreferences(userId, next);
+    try {
+      await saveMyLiveCheckinPreferences(userId, next);
+    } catch (error) {
+      setLivePrefs(prev);
+      Alert.alert(
+        'Could not save Live permission',
+        error instanceof Error ? error.message : 'Check your connection and try again.',
+      );
+    }
   }
 
   async function addContact() {
