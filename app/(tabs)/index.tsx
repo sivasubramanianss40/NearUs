@@ -23,7 +23,8 @@ import { Ionicons } from '@expo/vector-icons';
 import Svg, { Circle, Defs, LinearGradient, Rect, Stop } from 'react-native-svg';
 import { DotMatrixText } from '@/components/ui/DotMatrixText';
 import { supabase, uniqueChannelName } from '@/services/supabase';
-import { registerPushDevice, unregisterPushDevice } from '@/services/notifications';
+import { registerPushDevice, unregisterPushDevice, dispatchEmergencyNotification } from '@/services/notifications';
+import { startEmergency } from '@/services/emergency';
 import { loadPairing, loadRecentHeartbeats, sendHeartbeat, type HeartbeatEvent, type HeartbeatType, type Pairing } from '@/services/pairing';
 import { getAvatarUrl, uploadProfileAvatar } from '@/services/profile';
 import { loadSharedLocations, loadSharingPreferences, publishCurrentLocation, type LocationUpdate } from '@/services/location';
@@ -173,6 +174,7 @@ export default function HomeScreen() {
   const sentTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toastOpacity = useRef(new Animated.Value(0)).current;
   const sosTriggeredRef = useRef(false);
+  const sosActivatingRef = useRef(false);
   const locSyncRef = useRef(false);
   const didMountRef = useRef(false);
   const cacheRef = useRef<CachedAccountState | null>(null);
@@ -713,6 +715,35 @@ export default function HomeScreen() {
     }
   }
 
+  const triggerDirectSos = useCallback(async () => {
+    if (sosActivatingRef.current) return;
+    sosActivatingRef.current = true;
+    showToast('Activating SOS…', true);
+    try {
+      const { eventId } = await startEmergency('sos');
+      void updateNearUsEmergencyWidget('SOS active · tap to manage').catch(() => undefined);
+      // Fire partner push + GPS in parallel without delaying the live Emergency screen transition.
+      if (eventId) {
+        void dispatchEmergencyNotification(eventId).catch(() => undefined);
+      }
+      void publishCurrentLocation().catch(() => undefined);
+      const first = partnerName?.trim().split(' ')[0] || 'partner';
+      showToast(`SOS sent to ${first}`, false);
+      router.push(
+        (eventId ? `/emergency?pushEventId=${encodeURIComponent(eventId)}` : '/emergency') as unknown as Href,
+      );
+    } catch (error) {
+      hideToast();
+      Alert.alert(
+        'Could not activate SOS',
+        `${error instanceof Error ? error.message : 'Check your connection.'}\n\nOpening Emergency screen so you can call 112 or SMS.`,
+      );
+      router.push('/emergency');
+    } finally {
+      sosActivatingRef.current = false;
+    }
+  }, [partnerName, showToast, hideToast]);
+
   const startSosHold = () => {
     sosTriggeredRef.current = false;
     setSosHolding(true);
@@ -723,7 +754,7 @@ export default function HomeScreen() {
       setSosHolding(false);
       warningHaptic();
       sosFill.setValue(0);
-      router.push('/emergency');
+      void triggerDirectSos();
     }, 700);
   };
 
@@ -1185,7 +1216,7 @@ export default function HomeScreen() {
                 {sosHolding ? 'Keep holding…' : 'Emergency SOS'}
               </Text>
             </View>
-            <Text style={styles.sosSub} numberOfLines={1}>Hold to activate</Text>
+            <Text style={styles.sosSub} numberOfLines={1}>Hold to send · tap to open</Text>
           </Pressable>
         </View>
       </ModernRefreshScroll>

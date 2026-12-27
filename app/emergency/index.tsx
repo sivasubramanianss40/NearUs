@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { AppState, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { router, useFocusEffect, type Href } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams, type Href } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { supabase, uniqueChannelName } from '@/services/supabase';
@@ -22,6 +22,11 @@ import {
   publishCurrentLocation,
   type LocationUpdate,
 } from '@/services/location';
+import {
+  isBackgroundLocationRunning,
+  startBackgroundLocationUpdates,
+  stopBackgroundLocationUpdates,
+} from '@/services/backgroundLocation';
 import {
   clearSafetyTimer,
   extendSafetyTimer,
@@ -49,12 +54,17 @@ import { colors, fontFamily, radius } from '@/theme/tokens';
 import { Alert } from '@/services/alert';
 
 type Contact = { id: string; contact_name: string; contact_phone: string };
+type SosPushStatus = {
+  state: 'sending' | 'sent' | 'retrying' | 'suppressed' | 'failed';
+  detail?: string;
+};
 
 const SETTINGS_ROUTE = '/(tabs)/settings' as unknown as Href;
 const TIMER_PRESETS = [15, 30, 45, 60] as const;
 const CONTACTS_CACHE_KEY = (uid: string) => `nearus.cache.emergency-contacts.${uid}`;
 
 export default function EmergencyScreen() {
+  const { pushEventId: pushEventIdParam } = useLocalSearchParams<{ pushEventId?: string }>();
   const insets = useSafeAreaInsets();
   const [userId, setUserId] = useState<string | null>(null);
   const [partnerId, setPartnerId] = useState<string | null>(null);
@@ -69,8 +79,14 @@ export default function EmergencyScreen() {
   const [busy, setBusy] = useState(false);
   const [dndGranted, setDndGranted] = useState<boolean | null>(null);
   const [showSosGuide, setShowSosGuide] = useState(false);
+  const [pushStatus, setPushStatus] = useState<SosPushStatus | null>(null);
+  const [gpsStreaming, setGpsStreaming] = useState(false);
   const escalatedTimerRef = useRef<number | null>(null);
   const hydratedRef = useRef(false);
+  const pendingPushEventIdRef = useRef<string | null>(null);
+  const pushRetryInFlightRef = useRef(false);
+  const sosBgStartedRef = useRef(false);
+  const gpsStreamInFlightRef = useRef(false);
 
   // Instant first-frame hydration from local cache so SOS, timer, and contacts appear immediately.
   useEffect(() => {
@@ -166,6 +182,47 @@ export default function EmergencyScreen() {
     return () => { void supabase?.removeChannel(channel); };
   }, [userId, refresh]);
 
+  const attemptPushDelivery = useCallback(async (eventId: string, isRetry = false) => {
+    if (pushRetryInFlightRef.current) return;
+    pushRetryInFlightRef.current = true;
+    setPushStatus({ state: isRetry ? 'retrying' : 'sending' });
+    try {
+      const delivery = await dispatchEmergencyNotification(eventId);
+      if (delivery.sent && delivery.sent > 0) {
+        pendingPushEventIdRef.current = null;
+        setPushStatus({ state: 'sent' });
+      } else if (delivery.suppressed === 'already_delivered') {
+        pendingPushEventIdRef.current = null;
+        setPushStatus({ state: 'sent' });
+      } else if (delivery.suppressed === 'disabled') {
+        pendingPushEventIdRef.current = null;
+        setPushStatus({ state: 'suppressed', detail: 'Partner disabled emergency alerts.' });
+      } else if (delivery.suppressed === 'no_registered_devices') {
+        pendingPushEventIdRef.current = eventId;
+        setPushStatus({ state: 'suppressed', detail: 'Partner has no registered push device.' });
+      } else {
+        pendingPushEventIdRef.current = eventId;
+        setPushStatus({ state: 'failed', detail: 'Could not confirm push yet — retrying automatically.' });
+      }
+    } catch (error) {
+      pendingPushEventIdRef.current = eventId;
+      setPushStatus({
+        state: 'failed',
+        detail: error instanceof Error ? error.message : 'Network issue — retrying automatically.',
+      });
+    } finally {
+      pushRetryInFlightRef.current = false;
+    }
+  }, []);
+
+  // If Home long-press launched us with an in-flight SOS event ID, track & retry its push delivery.
+  useEffect(() => {
+    if (typeof pushEventIdParam === 'string' && pushEventIdParam.length > 0 && !pendingPushEventIdRef.current) {
+      pendingPushEventIdRef.current = pushEventIdParam;
+      void attemptPushDelivery(pushEventIdParam, true);
+    }
+  }, [pushEventIdParam, attemptPushDelivery]);
+
   const activate = useCallback(async (level: 'sos' | 'check_in', reason?: string) => {
     if (busy || !supabase) return;
     setBusy(true);
@@ -175,12 +232,23 @@ export default function EmergencyScreen() {
       void logSecurityEvent('emergency_started', { level, ...(reason ? { reason } : {}) });
       void updateNearUsEmergencyWidget(level === 'sos' ? 'SOS active · tap to manage' : 'Check-in active · tap to manage').catch(() => undefined);
 
+      // Fire partner push IMMEDIATELY in parallel with GPS so she never waits 6s for GPS before alerting him!
+      const pushPromise = partnerId && eventId
+        ? attemptPushDelivery(eventId, false)
+        : Promise.resolve();
+
       let locationWarning: string | null = null;
       const { data: auth } = await supabase.auth.getUser();
       if (auth.user) {
         try {
           const consent = await loadSharingPreferences(auth.user.id);
           if (consent.emergency_location_enabled) {
+            // Start background GPS streaming best-effort if not already active so locking the phone keeps updating.
+            const alreadyRunning = await isBackgroundLocationRunning().catch(() => false);
+            if (!alreadyRunning) {
+              const bgRes = await startBackgroundLocationUpdates().catch(() => ({ started: false }));
+              if (bgRes.started) sosBgStartedRef.current = true;
+            }
             await withTimeout(publishCurrentLocation(), 6_000, 'Location timed out.');
           }
         } catch (error) {
@@ -188,42 +256,20 @@ export default function EmergencyScreen() {
         }
       }
 
-      if (!partnerId) {
-        await refresh();
-        Alert.alert('No partner is paired', 'Your emergency session is recorded. Call your trusted contact or 112 directly.');
-        return;
-      }
-
-      let pushWarning: string | null = null;
-      if (eventId) {
-        try {
-          const delivery = await dispatchEmergencyNotification(eventId);
-          if (delivery.sent === 0) {
-            pushWarning = delivery.suppressed === 'disabled'
-              ? 'Your partner disabled emergency notifications.'
-              : delivery.suppressed === 'no_registered_devices'
-                ? 'Your partner has no registered push device.'
-                : 'The partner push could not be confirmed.';
-          }
-        } catch (error) {
-          pushWarning = `Could not confirm the partner push. ${error instanceof Error ? error.message : ''}`.trim();
-        }
-      }
-
+      await pushPromise;
       await refresh();
-      if (pushWarning || locationWarning) {
-        const details = [
-          pushWarning ? `${pushWarning} Call them or 112 if needed.` : null,
-          locationWarning ? `Location was not updated: ${locationWarning}` : null,
-        ].filter(Boolean).join('\n\n');
-        Alert.alert('Emergency session is active', details);
+
+      if (!partnerId) {
+        Alert.alert('No partner is paired', 'Your emergency session is recorded. Call your trusted contact or 112 directly.');
+      } else if (locationWarning) {
+        Alert.alert('SOS is active', `Your partner alert is sent/retrying.\n\nLocation was not updated: ${locationWarning}`);
       }
     } catch (error) {
       Alert.alert('Could not activate', error instanceof Error ? error.message : 'Please try again.');
     } finally {
       setBusy(false);
     }
-  }, [busy, partnerId, refresh]);
+  }, [busy, partnerId, refresh, attemptPushDelivery]);
 
   // Live countdown ticker + auto-escalation if the safety timer expires.
   useEffect(() => {
@@ -289,18 +335,36 @@ export default function EmergencyScreen() {
     finally { setBusy(false); }
   }
 
-  async function shareLocationSms() {
+  async function shareLocationSms(useTrustedRecipients = false) {
     tapHaptic();
     const ownLoc = locations.find((point) => point.user_id === userId);
+    const activeOwn = sessions.some((session) => session.activated_by === userId);
+    let placeSnippet = '';
+    if (ownLoc) {
+      const place = await resolveExactPlaceName(ownLoc).catch(() => null);
+      if (place) placeSnippet = `${place} — `;
+    }
     const locLink = ownLoc
-      ? `https://maps.google.com/?q=${ownLoc.latitude},${ownLoc.longitude} (updated ${formatRelativeTime(ownLoc.updated_at)})`
+      ? `${placeSnippet}https://maps.google.com/?q=${ownLoc.latitude},${ownLoc.longitude} (updated ${formatRelativeTime(ownLoc.updated_at)})`
       : 'Location not available yet.';
-    const body = encodeURIComponent(`Quick safety update from NearUs. My last location: ${locLink}`);
+    const messageText = activeOwn
+      ? `EMERGENCY SOS from NearUs — I need help right now. My location: ${locLink}`
+      : `Quick safety update from NearUs. My last location: ${locLink}`;
+    const body = encodeURIComponent(messageText);
     const separator = Platform.OS === 'ios' ? '&' : '?';
+    const recipientList = useTrustedRecipients && contacts.length > 0
+      ? contacts.map((c) => c.contact_phone.replace(/[^\d+*#]/g, '')).filter(Boolean).join(Platform.OS === 'ios' ? ',' : ';')
+      : '';
     try {
-      await Linking.openURL(`sms:${separator}body=${body}`);
+      await Linking.openURL(`sms:${recipientList}${separator}body=${body}`);
     } catch {
-      Alert.alert('Could not open messages', 'Share your location from your messaging app.');
+      if (recipientList) {
+        await Linking.openURL(`sms:${separator}body=${body}`).catch(() => {
+          Alert.alert('Could not open messages', 'Share your location from your messaging app.');
+        });
+      } else {
+        Alert.alert('Could not open messages', 'Share your location from your messaging app.');
+      }
     }
   }
 
@@ -331,6 +395,12 @@ export default function EmergencyScreen() {
         setBusy(true);
         try {
           await endEmergency(session.id, outcome);
+          pendingPushEventIdRef.current = null;
+          setPushStatus(null);
+          if (sosBgStartedRef.current) {
+            sosBgStartedRef.current = false;
+            void stopBackgroundLocationUpdates().catch(() => undefined);
+          }
           void logSecurityEvent('emergency_ended', { outcome });
           void updateNearUsEmergencyWidget('Safety ready · tap anytime').catch(() => undefined);
           await refresh();
@@ -345,6 +415,61 @@ export default function EmergencyScreen() {
   const incoming = sessions.find((session) => session.activated_by === partnerId);
   const partnerLoc = locations.find((point) => point.user_id === partnerId);
   const ownLoc = locations.find((point) => point.user_id === userId);
+  const ownSessionId = own?.id ?? null;
+
+  // Live 10s GPS streaming while her own SOS / check-in is active (even if Orbit sharing was off).
+  useEffect(() => {
+    if (!ownSessionId || !userId || !supabase) {
+      setGpsStreaming(false);
+      return;
+    }
+    let active = true;
+    const pushFix = async () => {
+      if (!active || gpsStreamInFlightRef.current) return;
+      gpsStreamInFlightRef.current = true;
+      try {
+        const consent = await loadSharingPreferences(userId).catch(() => null);
+        if (!active || !consent?.emergency_location_enabled) {
+          if (active) setGpsStreaming(false);
+          return;
+        }
+        await withTimeout(publishCurrentLocation(), 6_000, 'Location timed out.');
+        if (active) setGpsStreaming(true);
+        if (active && partnerId) {
+          const pts = await loadSharedLocations(userId, partnerId).catch(() => null);
+          if (pts && active) setLocations(pts);
+        }
+      } catch {
+        // Keep retrying silently on next tick.
+      } finally {
+        gpsStreamInFlightRef.current = false;
+      }
+    };
+    void pushFix();
+    const timer = setInterval(() => { void pushFix(); }, 10_000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [ownSessionId, userId, partnerId]);
+
+  // Auto-retry failed emergency push delivery every 8s while her own SOS stays active.
+  useEffect(() => {
+    if (!ownSessionId) return;
+    const retry = () => {
+      const evtId = pendingPushEventIdRef.current;
+      if (evtId) void attemptPushDelivery(evtId, true);
+    };
+    const timer = setInterval(retry, 8_000);
+    const appSub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') retry();
+    });
+    return () => {
+      clearInterval(timer);
+      appSub.remove();
+    };
+  }, [ownSessionId, attemptPushDelivery]);
+
   const remainingMs = timerState ? Math.max(0, timerState.endsAt - nowMs) : 0;
   const timerProgress = timerState
     ? Math.max(0, Math.min(1, remainingMs / (timerState.durationMinutes * 60_000)))
@@ -456,6 +581,18 @@ export default function EmergencyScreen() {
                     </ScalePressable>
                   </View>
                 ) : null}
+                {incoming.activation_level === 'sos' ? (
+                  <ScalePressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Call 112 emergency services"
+                    onPress={() => void Linking.openURL('tel:112')}
+                    containerStyle={styles.fullWidth}
+                    style={styles.call112InlineBtn}
+                  >
+                    <Ionicons name="call" size={15} color="#FEE2E2" />
+                    <Text style={styles.call112InlineText}>Call 112 emergency services</Text>
+                  </ScalePressable>
+                ) : null}
               </View>
             ) : null}
 
@@ -471,12 +608,75 @@ export default function EmergencyScreen() {
                 <Text style={styles.body}>
                   Started {formatRelativeTime(own.started_at)} ({new Date(own.started_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}).
                 </Text>
+
+                {/* Live push delivery + GPS streaming confirmation */}
+                <View style={styles.liveMetaRow}>
+                  {pushStatus ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={!pendingPushEventIdRef.current}
+                      onPress={() => {
+                        if (pendingPushEventIdRef.current) void attemptPushDelivery(pendingPushEventIdRef.current, true);
+                      }}
+                      style={[
+                        styles.liveChip,
+                        pushStatus.state === 'sent' && styles.liveChipTeal,
+                        (pushStatus.state === 'failed' || pushStatus.state === 'suppressed') && styles.liveChipWarn,
+                      ]}
+                    >
+                      <Ionicons
+                        name={
+                          pushStatus.state === 'sent'
+                            ? 'checkmark-circle'
+                            : pushStatus.state === 'failed' || pushStatus.state === 'suppressed'
+                              ? 'alert-circle'
+                              : 'sync-outline'
+                        }
+                        size={13}
+                        color={
+                          pushStatus.state === 'sent'
+                            ? colors.accent
+                            : pushStatus.state === 'failed' || pushStatus.state === 'suppressed'
+                              ? '#FCA5A5'
+                              : colors.textMuted
+                        }
+                      />
+                      <Text style={styles.liveChipText} numberOfLines={1}>
+                        {pushStatus.state === 'sent'
+                          ? `Alert sent to ${partnerName.split(' ')[0]}`
+                          : pushStatus.state === 'retrying'
+                            ? 'Retrying alert…'
+                            : pushStatus.state === 'sending'
+                              ? 'Sending alert…'
+                              : pushStatus.detail ?? 'Tap to retry alert'}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                  {gpsStreaming ? (
+                    <View style={[styles.liveChip, styles.liveChipTeal]}>
+                      <Ionicons name="navigate" size={12} color={colors.accent} />
+                      <Text style={styles.liveChipText}>Live GPS · 10s</Text>
+                    </View>
+                  ) : null}
+                </View>
+
                 {ownLoc ? <EmergencyLocation point={ownLoc} /> : null}
                 <Text style={styles.meta}>
                   {own.acknowledged_at
                     ? `${partnerName} acknowledged at ${new Date(own.acknowledged_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.`
                     : 'Waiting for acknowledgement.'}
                 </Text>
+                <ScalePressable
+                  accessibilityRole="button"
+                  onPress={() => void shareLocationSms(true)}
+                  containerStyle={styles.fullWidth}
+                  style={styles.neutralBtn}
+                >
+                  <Ionicons name="chatbubble-ellipses-outline" size={16} color={colors.accent} />
+                  <Text style={styles.neutralBtnText}>
+                    {contacts.length ? 'Send SOS SMS + Maps to contacts' : 'Send SOS SMS + Maps link'}
+                  </Text>
+                </ScalePressable>
                 <ScalePressable
                   accessibilityRole="button"
                   disabled={busy}
@@ -510,7 +710,8 @@ export default function EmergencyScreen() {
               </View>
             ) : (
               <View style={styles.stack}>
-                <HoldSosButton disabled={busy} loading={busy} onTrigger={() => confirmStart('sos')} />
+                {/* 0.7s hold already guards against pocket taps — trigger SOS directly without a second dialog */}
+                <HoldSosButton disabled={busy} loading={busy} onTrigger={() => void activate('sos')} />
                 <View style={styles.rowGap}>
                   <ScalePressable
                     accessibilityRole="button"
@@ -524,7 +725,7 @@ export default function EmergencyScreen() {
                   </ScalePressable>
                   <ScalePressable
                     accessibilityRole="button"
-                    onPress={() => void shareLocationSms()}
+                    onPress={() => void shareLocationSms(false)}
                     containerStyle={styles.flex}
                     style={styles.neutralBtn}
                   >
@@ -951,4 +1152,49 @@ const styles = StyleSheet.create({
   },
   contactActionTextNeutral: { fontFamily: fontFamily.medium, color: '#DCE6E2', fontSize: 12.5, fontWeight: '500' },
   dndRow: { flexDirection: 'row', gap: 10 },
+  liveMetaRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  liveChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: 'rgba(255, 255, 255, 0.06)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.12)',
+  },
+  liveChipTeal: {
+    backgroundColor: 'rgba(45, 212, 191, 0.12)',
+    borderColor: 'rgba(45, 212, 191, 0.30)',
+  },
+  liveChipWarn: {
+    backgroundColor: 'rgba(217, 74, 74, 0.18)',
+    borderColor: 'rgba(248, 113, 113, 0.38)',
+  },
+  liveChipText: {
+    fontFamily: fontFamily.medium,
+    color: colors.text,
+    fontSize: 11.5,
+    fontWeight: '500',
+  },
+  call112InlineBtn: {
+    width: '100%',
+    height: 44,
+    borderRadius: 14,
+    backgroundColor: 'rgba(220, 38, 38, 0.24)',
+    borderWidth: 1,
+    borderColor: 'rgba(248, 113, 113, 0.45)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    overflow: 'hidden',
+  },
+  call112InlineText: {
+    fontFamily: fontFamily.medium,
+    color: '#FEE2E2',
+    fontSize: 13.5,
+    fontWeight: '600',
+  },
 });

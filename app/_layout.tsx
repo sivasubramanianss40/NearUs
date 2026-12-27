@@ -202,20 +202,20 @@ export default function RootLayout() {
   useEffect(() => {
     if (!supabase) return;
     let active = true;
-    const pushAuth = async (accessToken: string | null) => {
+    const pushAuth = async (accessToken: string | null, refreshToken: string | null) => {
       if (!active) return;
       if (!accessToken) {
         await syncWidgetAuth(null);
         return;
       }
       const cached = await readCachedAccount().catch(() => null);
-      if (active) await syncWidgetAuth(accessToken, cached?.partnerName ?? null);
+      if (active) await syncWidgetAuth(accessToken, cached?.partnerName ?? null, refreshToken);
     };
     void supabase.auth.getSession()
-      .then(({ data }) => pushAuth(data.session?.access_token ?? null))
+      .then(({ data }) => pushAuth(data.session?.access_token ?? null, data.session?.refresh_token ?? null))
       .catch(() => undefined);
     const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
-      void pushAuth(session?.access_token ?? null);
+      void pushAuth(session?.access_token ?? null, session?.refresh_token ?? null);
     });
     return () => {
       active = false;

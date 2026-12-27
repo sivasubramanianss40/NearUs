@@ -1,9 +1,15 @@
 package expo.modules.nearuswidget
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationManager
 import android.net.Uri
+import androidx.core.content.ContextCompat
 import androidx.glance.appwidget.updateAll
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -20,6 +26,7 @@ object NearUsBackgroundSender {
   private const val KEY_URL = "supabase_url"
   private const val KEY_ANON = "supabase_anon_key"
   private const val KEY_TOKEN = "access_token"
+  private const val KEY_REFRESH = "refresh_token"
   private const val KEY_PARTNER = "partner_name"
 
   enum class ResultStatus {
@@ -44,6 +51,59 @@ object NearUsBackgroundSender {
       .putString(KEY_TOKEN, accessToken.orEmpty().trim())
       .putString(KEY_PARTNER, partnerName.orEmpty().trim())
       .apply()
+  }
+
+  fun saveRefreshToken(context: Context, refreshToken: String?) {
+    context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+      .edit()
+      .putString(KEY_REFRESH, refreshToken.orEmpty().trim())
+      .apply()
+  }
+
+  private fun refreshAccessToken(context: Context, baseUrl: String, anonKey: String): String? {
+    val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    val refresh = prefs.getString(KEY_REFRESH, "").orEmpty()
+    if (refresh.isBlank()) return null
+    return try {
+      val body = JSONObject().put("refresh_token", refresh).toString()
+      val (code, resp) = request("POST", "$baseUrl/auth/v1/token?grant_type=refresh_token", anonKey, anonKey, body)
+      if (code !in 200..299) return null
+      val json = JSONObject(resp)
+      val newAccess = json.optString("access_token", "").trim()
+      val newRefresh = json.optString("refresh_token", "").trim()
+      if (newAccess.isBlank()) return null
+      prefs.edit()
+        .putString(KEY_TOKEN, newAccess)
+        .apply { if (newRefresh.isNotBlank()) putString(KEY_REFRESH, newRefresh) }
+        .apply()
+      newAccess
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun pushLastKnownLocation(context: Context, baseUrl: String, anonKey: String, token: String) {
+    val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+    if (!fine && !coarse) return
+    try {
+      val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
+      val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
+      var best: Location? = null
+      for (p in providers) {
+        val loc = try { lm.getLastKnownLocation(p) } catch (_: Throwable) { null } ?: continue
+        if (best == null || loc.time > best.time) best = loc
+      }
+      val chosen = best ?: return
+      val body = JSONObject()
+        .put("lat", chosen.latitude)
+        .put("lon", chosen.longitude)
+        .put("accuracy", chosen.accuracy.toDouble())
+        .toString()
+      request("POST", "$baseUrl/rest/v1/rpc/upsert_my_location", anonKey, token, body)
+    } catch (_: Throwable) {
+    }
   }
 
   fun clearAuth(context: Context) {
@@ -137,11 +197,21 @@ object NearUsBackgroundSender {
 
     val result = withContext(Dispatchers.IO) {
       try {
+        var activeToken = token
         val body = JSONObject()
           .put("kind", "heartbeat")
           .put("event_type", eventType)
           .toString()
-        val (code, resp) = request("POST", "$baseUrl/functions/v1/dispatch-notification", anonKey, token, body)
+        var (code, resp) = request("POST", "$baseUrl/functions/v1/dispatch-notification", anonKey, activeToken, body)
+        if (code == 401 || code == 403) {
+          val refreshed = refreshAccessToken(appCtx, baseUrl, anonKey)
+          if (refreshed != null) {
+            activeToken = refreshed
+            val retryRes = request("POST", "$baseUrl/functions/v1/dispatch-notification", anonKey, activeToken, body)
+            code = retryRes.first
+            resp = retryRes.second
+          }
+        }
         when {
           code in 200..299 -> SendResult(ResultStatus.SUCCESS)
           code == 401 || code == 403 -> SendResult(ResultStatus.UNAUTHORIZED, resp)
@@ -188,15 +258,28 @@ object NearUsBackgroundSender {
 
     val result = withContext(Dispatchers.IO) {
       try {
+        var activeToken = token
         val rpcBody = JSONObject().put("activation", "sos").toString()
-        val (rpcCode, rpcResp) = request("POST", "$baseUrl/rest/v1/rpc/start_emergency", anonKey, token, rpcBody)
+        var (rpcCode, rpcResp) = request("POST", "$baseUrl/rest/v1/rpc/start_emergency", anonKey, activeToken, rpcBody)
+        if (rpcCode == 401 || rpcCode == 403) {
+          val refreshed = refreshAccessToken(appCtx, baseUrl, anonKey)
+          if (refreshed != null) {
+            activeToken = refreshed
+            val retryRpc = request("POST", "$baseUrl/rest/v1/rpc/start_emergency", anonKey, activeToken, rpcBody)
+            rpcCode = retryRpc.first
+            rpcResp = retryRpc.second
+          }
+        }
         if (rpcCode == 401 || rpcCode == 403) return@withContext SendResult(ResultStatus.UNAUTHORIZED, rpcResp)
         if (rpcCode !in 200..299) return@withContext SendResult(ResultStatus.ERROR, "HTTP $rpcCode")
+
+        // Best-effort attach last-known Android GPS fix immediately so partner sees her location right away.
+        pushLastKnownLocation(appCtx, baseUrl, anonKey, activeToken)
 
         val sessionId = rpcResp.trim().removeSurrounding("\"")
         if (sessionId.isNotBlank()) {
           val evtUrl = "$baseUrl/rest/v1/emergency_events?select=id&session_id=eq.$sessionId&event_type=eq.activated&order=created_at.desc&limit=1"
-          val (evtCode, evtResp) = request("GET", evtUrl, anonKey, token, null)
+          val (evtCode, evtResp) = request("GET", evtUrl, anonKey, activeToken, null)
           if (evtCode in 200..299) {
             val arr = JSONArray(evtResp)
             if (arr.length() > 0) {
@@ -206,7 +289,7 @@ object NearUsBackgroundSender {
                   .put("kind", "emergency")
                   .put("event_id", eventId)
                   .toString()
-                request("POST", "$baseUrl/functions/v1/dispatch-notification", anonKey, token, pushBody)
+                request("POST", "$baseUrl/functions/v1/dispatch-notification", anonKey, activeToken, pushBody)
               }
             }
           }

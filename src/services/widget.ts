@@ -10,6 +10,7 @@ type NativeWidget = {
   setShowDetails(showDetails: boolean): Promise<void>;
   clear?: () => Promise<void>;
   syncAuth?: (supabaseUrl: string, anonKey: string, accessToken: string, partnerName: string) => Promise<void>;
+  syncRefreshToken?: (refreshToken: string) => Promise<void>;
 };
 
 const detailsKey = 'nearus.widget.show-details';
@@ -50,16 +51,26 @@ export async function updateNearUsEmergencyWidget(statusText: string) {
   await widget.updateEmergency(statusText);
 }
 
-export async function syncWidgetAuth(accessToken: string | null, partnerName?: string | null) {
+export async function syncWidgetAuth(
+  accessToken: string | null,
+  partnerName?: string | null,
+  refreshToken?: string | null,
+) {
   const widget = getNativeWidget();
   if (!widget || typeof widget.syncAuth !== 'function') return;
   const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL ?? '';
   const anonKey = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY ?? '';
   if (!accessToken || !supabaseUrl || !anonKey) {
     await widget.syncAuth('', '', '', '').catch(() => undefined);
+    if (typeof widget.syncRefreshToken === 'function') {
+      await widget.syncRefreshToken('').catch(() => undefined);
+    }
     return;
   }
   await widget.syncAuth(supabaseUrl, anonKey, accessToken, partnerName ?? '').catch(() => undefined);
+  if (typeof widget.syncRefreshToken === 'function') {
+    await widget.syncRefreshToken(refreshToken ?? '').catch(() => undefined);
+  }
 }
 
 export async function clearNearUsWidget() {

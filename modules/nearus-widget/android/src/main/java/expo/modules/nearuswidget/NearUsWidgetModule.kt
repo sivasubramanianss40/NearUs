@@ -219,5 +219,11 @@ class NearUsWidgetModule : Module() {
       NearUsBackgroundSender.saveAuth(context, supabaseUrl, anonKey, accessToken, partnerName)
       return@AsyncFunction Unit
     }
+
+    AsyncFunction("syncRefreshToken") { refreshToken: String? ->
+      val context = appContext.reactContext?.applicationContext ?: return@AsyncFunction Unit
+      NearUsBackgroundSender.saveRefreshToken(context, refreshToken)
+      return@AsyncFunction Unit
+    }
   }
 }
