@@ -343,9 +343,10 @@ export default function RootLayout() {
   useEffect(() => {
     let active = true;
     let checking = false;
+    let prompted = false;
     let lastCheckAt = 0;
     const checkForUpdate = async () => {
-      if (!Updates.isEnabled || checking || Date.now() - lastCheckAt < 15 * 60 * 1000) return;
+      if (!Updates.isEnabled || checking || prompted || Date.now() - lastCheckAt < 15 * 1000) return;
       checking = true;
       lastCheckAt = Date.now();
       try {
@@ -353,10 +354,31 @@ export default function RootLayout() {
         if (!active || !result.isAvailable) return;
         const downloaded = await Updates.fetchUpdateAsync();
         if (!active || !downloaded.isNew) return;
-        Alert.alert('A NearUs update is ready', 'The update has downloaded. Restart NearUs now to start using the latest version.', [
-          { text: 'Later', style: 'cancel' },
-          { text: 'Restart now', onPress: () => { void Updates.reloadAsync().catch((error: unknown) => console.warn('NearUs update reload failed', error)); } },
-        ]);
+        prompted = true;
+        Alert.alert(
+          'A NearUs update is ready',
+          'Downloaded and ready to apply. Restart now for the latest version?',
+          [
+            {
+              text: 'Later',
+              style: 'cancel',
+              onPress: () => {
+                // Allow reminding again on next foreground after a short pause.
+                prompted = false;
+                lastCheckAt = Date.now();
+              },
+            },
+            {
+              text: 'Restart now',
+              onPress: () => {
+                void Updates.reloadAsync().catch((error: unknown) => {
+                  prompted = false;
+                  console.warn('NearUs update reload failed', error);
+                });
+              },
+            },
+          ],
+        );
       } catch (error) {
         console.warn('NearUs update check failed', error);
       } finally {
@@ -367,7 +389,15 @@ export default function RootLayout() {
     const subscription = AppState.addEventListener('change', (state) => {
       if (state === 'active') void checkForUpdate();
     });
-    return () => { active = false; subscription.remove(); };
+    // Also check quietly every 60s while active so freshly pushed OTA updates appear immediately.
+    const interval = setInterval(() => {
+      if (AppState.currentState === 'active') void checkForUpdate();
+    }, 60 * 1000);
+    return () => {
+      active = false;
+      subscription.remove();
+      clearInterval(interval);
+    };
   }, []);
 
   return (
