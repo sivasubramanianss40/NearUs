@@ -26,6 +26,7 @@ import { colors } from '@/theme/tokens';
 ensureLiveKitGlobals();
 import { AppAlertHost } from '@/components/AppAlertHost';
 import { EmergencyCallAlert } from '@/components/EmergencyCallAlert';
+import { ShakeSosPrompt } from '@/components/ShakeSosPrompt';
 import { IncomingCallBanner } from '@/components/IncomingCallBanner';
 import { NearUsPreloader } from '@/components/ui/NearUsPreloader';
 import { isBootReady, markBootReady, subscribeBootReady } from '@/services/bootState';
@@ -278,6 +279,7 @@ export default function RootLayout() {
         </Stack>
         <IncomingCallBanner />
         <EmergencyCallAlert />
+        <ShakeSosPrompt />
         <AppAlertHost />
         {showPreloader ? (
           <NearUsPreloader

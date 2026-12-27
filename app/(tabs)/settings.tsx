@@ -25,6 +25,7 @@ import {
   hideQuickBarNotification,
   setQuickBarEnabled,
 } from '@/services/quickBar';
+import { getShakeSosEnabled, setShakeSosEnabled } from '@/services/shakeSos';
 import { EmergencySetupModal } from '@/components/EmergencySetupModal';
 import { stopBackgroundLocationUpdates } from '@/services/backgroundLocation';
 import {
@@ -113,6 +114,7 @@ export default function SettingsScreen() {
   const [pushBusy, setPushBusy] = useState(false);
   const [quickBarOn, setQuickBarOn] = useState(false);
   const [quickBarBusy, setQuickBarBusy] = useState(false);
+  const [shakeSosOn, setShakeSosOn] = useState(true);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -218,6 +220,7 @@ export default function SettingsScreen() {
     let active = true;
     void getWidgetDetailsEnabled().then((value) => { if (active) setWidgetDetails(value); }).catch(() => undefined);
     void getQuickBarEnabled().then((value) => { if (active) setQuickBarOn(value); }).catch(() => undefined);
+    void getShakeSosEnabled().then((value) => { if (active) setShakeSosOn(value); }).catch(() => undefined);
     void getPushRegistrationStatus().then((status) => { if (active) setPushStatus(status); }).catch(() => undefined);
     return () => { active = false; };
   }, []));
@@ -274,6 +277,12 @@ export default function SettingsScreen() {
     } finally {
       setPushBusy(false);
     }
+  }
+
+  async function toggleShakeSos(enabled: boolean) {
+    tapHaptic();
+    setShakeSosOn(enabled);
+    await setShakeSosEnabled(enabled);
   }
 
   async function toggleQuickBar(enabled: boolean) {
@@ -623,6 +632,17 @@ export default function SettingsScreen() {
                   disabled={quickBarBusy}
                   onValueChange={(value) => void toggleQuickBar(value)}
                 />
+
+                {Platform.OS === 'android' ? (
+                  <SettingToggleRow
+                    icon="phone-portrait-outline"
+                    title="Shake to confirm SOS"
+                    detail="Shake firmly in NearUs to pop a single-tap SOS prompt."
+                    value={shakeSosOn}
+                    disabled={false}
+                    onValueChange={(value) => void toggleShakeSos(value)}
+                  />
+                ) : null}
 
                 {Platform.OS === 'android' ? (
                   <Pressable

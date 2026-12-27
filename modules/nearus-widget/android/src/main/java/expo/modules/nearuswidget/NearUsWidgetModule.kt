@@ -3,6 +3,10 @@ package expo.modules.nearuswidget
 import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.RingtoneManager
@@ -13,9 +17,59 @@ import androidx.glance.appwidget.updateAll
 import expo.modules.kotlin.functions.Coroutine
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import kotlin.math.sqrt
 
 class NearUsWidgetModule : Module() {
   private var alarmPlayer: MediaPlayer? = null
+  private var sensorManager: SensorManager? = null
+  private var shakeEnabled: Boolean = false
+  private var isInForeground: Boolean = true
+  private var shakeRegistered: Boolean = false
+  private var firstSpikeAt: Long = 0L
+  private var lastShakeEmitAt: Long = 0L
+
+  private val shakeListener = object : SensorEventListener {
+    override fun onSensorChanged(event: SensorEvent?) {
+      if (event == null || !shakeEnabled || !isInForeground) return
+      val x = event.values[0]
+      val y = event.values[1]
+      val z = event.values[2]
+      val gForce = sqrt((x * x + y * y + z * z).toDouble()).toFloat() / SensorManager.GRAVITY_EARTH
+      if (gForce < 2.65f) return
+
+      val now = System.currentTimeMillis()
+      if (now - lastShakeEmitAt < 6000L) return
+
+      if (firstSpikeAt == 0L || now - firstSpikeAt > 1200L) {
+        firstSpikeAt = now
+        return
+      }
+      // Require at least 160ms between spikes so a single bump/drop never falsely triggers.
+      if (now - firstSpikeAt < 160L) return
+
+      firstSpikeAt = 0L
+      lastShakeEmitAt = now
+      sendEvent("onShakeSos", mapOf("gForce" to gForce.toDouble()))
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+  }
+
+  private fun syncShakeListener(context: Context?) {
+    val shouldRun = shakeEnabled && isInForeground && context != null
+    if (shouldRun && !shakeRegistered) {
+      val mgr = context?.getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return
+      val accel = mgr.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
+      sensorManager = mgr
+      shakeRegistered = mgr.registerListener(shakeListener, accel, SensorManager.SENSOR_DELAY_UI)
+    } else if (!shouldRun && shakeRegistered) {
+      try {
+        sensorManager?.unregisterListener(shakeListener)
+      } catch (_: Throwable) {}
+      shakeRegistered = false
+      firstSpikeAt = 0L
+    }
+  }
 
   private suspend fun refreshAll(context: Context) {
     NearUsGlanceWidget().updateAll(context)
@@ -70,16 +124,30 @@ class NearUsWidgetModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("NearUsWidget")
 
-    Events("onQuickBarAction")
+    Events("onQuickBarAction", "onShakeSos")
 
     OnCreate {
       NearUsQuickBarBridge.listener = { action ->
         sendEvent("onQuickBarAction", mapOf("action" to action))
       }
+      isInForeground = true
+      syncShakeListener(appContext.reactContext?.applicationContext)
+    }
+
+    OnActivityEntersForeground {
+      isInForeground = true
+      syncShakeListener(appContext.reactContext?.applicationContext)
+    }
+
+    OnActivityEntersBackground {
+      isInForeground = false
+      syncShakeListener(null)
     }
 
     OnDestroy {
       NearUsQuickBarBridge.listener = null
+      isInForeground = false
+      syncShakeListener(null)
       synchronized(this) { stopAlarmLocked() }
     }
 
@@ -223,6 +291,13 @@ class NearUsWidgetModule : Module() {
     AsyncFunction("syncRefreshToken") { refreshToken: String? ->
       val context = appContext.reactContext?.applicationContext ?: return@AsyncFunction Unit
       NearUsBackgroundSender.saveRefreshToken(context, refreshToken)
+      return@AsyncFunction Unit
+    }
+
+    AsyncFunction("setShakeSosEnabled") { enabled: Boolean ->
+      shakeEnabled = enabled
+      val context = appContext.reactContext?.applicationContext
+      syncShakeListener(context)
       return@AsyncFunction Unit
     }
   }
