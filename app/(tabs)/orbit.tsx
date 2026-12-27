@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, InteractionManager, Linking, StyleSheet, Switch, Text, View } from 'react-native';
+import { AppState, Linking, StyleSheet, Switch, Text, View } from 'react-native';
+import type { RealtimeChannel } from '@supabase/supabase-js';
 import { router, useFocusEffect, type Href } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -12,6 +13,7 @@ import {
   defaultSharingPreferences,
   loadSharedLocations,
   loadSharingPreferences,
+  normalizeLocationRow,
   publishCoordinates,
   publishCurrentLocation,
   setSharingPreferences,
@@ -36,6 +38,7 @@ const HERO_PHOTO_KEY = (uid: string) => `nearus.home.partner-photo.${uid}`;
 const ORBIT_CACHE_KEY = (uid: string) => `nearus.cache.orbit.${uid}`;
 
 type OrbitSnapshot = {
+  coupleId: string | null;
   partnerId: string | null;
   partnerName: string;
   pairedSince: string | null;
@@ -44,9 +47,35 @@ type OrbitSnapshot = {
   locations: LocationUpdate[];
 };
 
+function mergeLocationRows(prev: LocationUpdate[], incoming: LocationUpdate[]): LocationUpdate[] {
+  const byUser = new Map<string, LocationUpdate>();
+  for (const row of prev) byUser.set(row.user_id, row);
+  for (const row of incoming) {
+    const existing = byUser.get(row.user_id);
+    if (!existing) {
+      byUser.set(row.user_id, row);
+      continue;
+    }
+    const existingTs = Date.parse(existing.updated_at) || 0;
+    const incomingTs = Date.parse(row.updated_at) || 0;
+    if (incomingTs >= existingTs) {
+      byUser.set(row.user_id, {
+        ...existing,
+        ...row,
+        battery_level: row.battery_level ?? existing.battery_level,
+        battery_charging: row.battery_charging ?? existing.battery_charging,
+        network_type: row.network_type ?? existing.network_type,
+        network_connected: row.network_connected ?? existing.network_connected,
+      });
+    }
+  }
+  return Array.from(byUser.values());
+}
+
 export default function OrbitScreen() {
   const insets = useSafeAreaInsets();
   const [userId, setUserId] = useState<string | null>(null);
+  const [coupleId, setCoupleId] = useState<string | null>(null);
   const [partnerId, setPartnerId] = useState<string | null>(null);
   const [partnerName, setPartnerName] = useState('your partner');
   const [partnerPhoto, setPartnerPhoto] = useState<string | null>(null);
@@ -62,9 +91,21 @@ export default function OrbitScreen() {
   const [locating, setLocating] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [, setClockTick] = useState(0);
   const updatingRef = useRef(false);
   const focusedRef = useRef(false);
   const pendingBgEnableRef = useRef(false);
+  const liveChannelRef = useRef<RealtimeChannel | null>(null);
+
+  const broadcastMyLocation = useCallback((point: LocationUpdate) => {
+    const ch = liveChannelRef.current;
+    if (!ch) return;
+    void ch.send({
+      type: 'broadcast',
+      event: 'location',
+      payload: point,
+    }).catch(() => undefined);
+  }, []);
 
   // Instant Frame-1 hydration from in-memory + local cache so Orbit never flashes a skeleton on revisit
   useEffect(() => {
@@ -74,6 +115,7 @@ export default function OrbitScreen() {
       if (!active || !cached) return;
       setUserId(cached.userId);
       setPartnerId(cached.partnerId);
+      if (cached.pairing?.id) setCoupleId(cached.pairing.id);
       if (cached.partnerName) setPartnerName(cached.partnerName);
       if (cached.pairing?.created_at) setPairedSince(cached.pairing.created_at);
       if (cached.partnerAvatarUrl) setPartnerPhoto(cached.partnerAvatarUrl);
@@ -81,6 +123,7 @@ export default function OrbitScreen() {
         const raw = await AsyncStorage.getItem(ORBIT_CACHE_KEY(cached.userId));
         if (raw && active) {
           const snap = JSON.parse(raw) as Partial<OrbitSnapshot>;
+          if (snap.coupleId) setCoupleId(snap.coupleId);
           if (snap.partnerName) setPartnerName(snap.partnerName);
           if (snap.pairedSince) setPairedSince(snap.pairedSince);
           if (snap.partnerPhoto) setPartnerPhoto(snap.partnerPhoto);
@@ -91,6 +134,14 @@ export default function OrbitScreen() {
         // Ignore cache read error.
       }
       if (active) setLoading(false);
+      // Fire an immediate parallel location sync using cached IDs (zero waiting for loadPairing).
+      if (cached.userId && cached.partnerId) {
+        void loadSharedLocations(cached.userId, cached.partnerId)
+          .then((fresh) => {
+            if (active && fresh) setLocations((prev) => mergeLocationRows(prev, fresh));
+          })
+          .catch(() => undefined);
+      }
     })();
     return () => { active = false; };
   }, []);
@@ -111,6 +162,7 @@ export default function OrbitScreen() {
       setUserId(user.id);
       const pairing = await loadPairing(user.id);
       if (!pairing) {
+        setCoupleId(null);
         setPartnerId(null);
         setPartnerName('your partner');
         setPairedSince(null);
@@ -119,6 +171,7 @@ export default function OrbitScreen() {
         return;
       }
       const partner = pairing.pairing.user_one === user.id ? pairing.pairing.user_two : pairing.pairing.user_one;
+      setCoupleId(pairing.pairing.id);
       setPartnerId(partner);
       setPartnerName(pairing.partner.display_name);
       setPairedSince(pairing.pairing.created_at);
@@ -132,6 +185,7 @@ export default function OrbitScreen() {
       setLocations(points);
       setPartnerPhoto(remoteAvatar ?? savedHero);
       const snapshot: OrbitSnapshot = {
+        coupleId: pairing.pairing.id,
         partnerId: partner,
         partnerName: pairing.partner.display_name,
         pairedSince: pairing.pairing.created_at,
@@ -154,17 +208,55 @@ export default function OrbitScreen() {
 
   useFocusEffect(useCallback(() => {
     focusedRef.current = true;
-    const task = InteractionManager.runAfterInteractions(() => {
-      if (focusedRef.current) void refresh();
-    });
+    // Start refreshing immediately — no InteractionManager wait so live pins appear faster.
+    void refresh();
     return () => {
       focusedRef.current = false;
-      task.cancel();
     };
   }, [refresh]));
 
-  // Live high-accuracy GPS watcher: updates your pin on every 2 m move, filters noisy jumps,
-  // and always flushes the latest resting fix so small stops are exact.
+  // Always keep partner live location synced (even when YOUR sharing is paused).
+  // Safety poll every 5s while focused & active + instant refresh on resume from background.
+  useEffect(() => {
+    if (!userId || !partnerId) return;
+    let active = true;
+    const syncNow = () => {
+      if (!active || AppState.currentState !== 'active' || !focusedRef.current) return;
+      void loadSharedLocations(userId, partnerId)
+        .then((rows) => {
+          if (!active) return;
+          setLocations((prev) => {
+            const now = Date.now();
+            const presentIds = new Set(rows.map((r) => r.user_id));
+            const filtered = prev.filter(
+              (p) => presentIds.has(p.user_id) || p.user_id === userId || now - (Date.parse(p.updated_at) || 0) < 5_000,
+            );
+            return mergeLocationRows(filtered, rows);
+          });
+        })
+        .catch(() => undefined);
+    };
+
+    const pollTimer = setInterval(syncNow, 5_000);
+    const clockTimer = setInterval(() => {
+      if (AppState.currentState === 'active' && focusedRef.current) {
+        setClockTick((t) => t + 1);
+      }
+    }, 15_000);
+    const appSub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') syncNow();
+    });
+
+    return () => {
+      active = false;
+      clearInterval(pollTimer);
+      clearInterval(clockTimer);
+      appSub.remove();
+    };
+  }, [userId, partnerId]);
+
+  // Live high-accuracy GPS watcher: broadcasts peer-to-peer instantly (<50ms) and persists to DB
+  // on every 2 m move, filters noisy jumps, and always flushes the latest resting fix.
   useEffect(() => {
     if (!preferences.location_enabled || !userId || !partnerId) return;
     let cancelled = false;
@@ -180,7 +272,7 @@ export default function OrbitScreen() {
         pendingFix = position;
         return;
       }
-      const waitMs = 2000 - (Date.now() - lastUploadAt);
+      const waitMs = 1500 - (Date.now() - lastUploadAt);
       if (waitMs > 0) {
         pendingFix = position;
         if (!flushTimer) {
@@ -235,21 +327,9 @@ export default function OrbitScreen() {
         network_connected: null,
         updated_at: new Date(fixAt).toISOString(),
       };
-      // Instant local pin update for even tiny ~2m GPS shifts
-      setLocations((prev) => {
-        const existing = prev.find((p) => p.user_id === userId);
-        const merged: LocationUpdate = existing
-          ? {
-              ...existing,
-              latitude: optimistic.latitude,
-              longitude: optimistic.longitude,
-              accuracy_meters: optimistic.accuracy_meters,
-              updated_at: optimistic.updated_at,
-            }
-          : optimistic;
-        return [...prev.filter((p) => p.user_id !== userId), merged];
-      });
-
+      // Instant local pin update + instant WebSocket broadcast for <50ms partner sync
+      setLocations((prev) => mergeLocationRows(prev, [optimistic]));
+      broadcastMyLocation(optimistic);
       uploadFix(position);
     };
 
@@ -257,43 +337,36 @@ export default function OrbitScreen() {
       try {
         const perm = await Location.getForegroundPermissionsAsync();
         if (perm.status !== 'granted' || cancelled) return;
+        // Push one fast cached fix right away so stationary users still appear live immediately.
+        const last = await Location.getLastKnownPositionAsync({
+          maxAge: 60_000,
+          requiredAccuracy: 100,
+        }).catch(() => null);
+        if (last && !cancelled) handleFix(last);
+
         subscription = await Location.watchPositionAsync(
           {
             accuracy: Location.Accuracy.BestForNavigation,
-            timeInterval: 2000,
+            timeInterval: 1500,
             distanceInterval: 2,
           },
           handleFix,
         );
       } catch {
-        // Fallback poll below covers devices where watchPosition fails
+        // Safety poll above covers devices where watchPosition fails
       }
     };
 
     void startWatch();
 
-    // Light safety poll every 10s in case a Realtime update packet is dropped
-    const timer = setInterval(() => {
-      if (AppState.currentState === 'active' && focusedRef.current) {
-        void loadSharedLocations(userId, partnerId).then(setLocations).catch(() => undefined);
-      }
-    }, 10_000);
-
-    const appSub = AppState.addEventListener('change', (state) => {
-      if (state === 'active' && focusedRef.current) {
-        void loadSharedLocations(userId, partnerId).then(setLocations).catch(() => undefined);
-      }
-    });
-
     return () => {
       cancelled = true;
       if (flushTimer) clearTimeout(flushTimer);
       subscription?.remove();
-      clearInterval(timer);
-      appSub.remove();
     };
-  }, [preferences.location_enabled, userId, partnerId]);
+  }, [preferences.location_enabled, userId, partnerId, broadcastMyLocation]);
 
+  // Dual-path Realtime: ultra-fast Broadcast (peer-to-peer <50ms) + Postgres WAL changes backup.
   useEffect(() => {
     if (!supabase || !userId || !partnerId) return;
     const applyRealtimeRow = (payload: { eventType: string; new: Record<string, unknown>; old: Record<string, unknown> }) => {
@@ -304,20 +377,50 @@ export default function OrbitScreen() {
         }
         return;
       }
-      const next = payload.new as unknown as LocationUpdate | undefined;
-      if (next && typeof next.user_id === 'string' && typeof next.latitude === 'number' && typeof next.longitude === 'number') {
-        setLocations((prev) => [...prev.filter((p) => p.user_id !== next.user_id), next]);
+      const next = normalizeLocationRow(payload.new);
+      if (next) {
+        setLocations((prev) => mergeLocationRows(prev, [next]));
       } else {
-        void loadSharedLocations(userId, partnerId).then(setLocations).catch(() => undefined);
+        void loadSharedLocations(userId, partnerId)
+          .then((rows) => setLocations((prev) => mergeLocationRows(prev, rows)))
+          .catch(() => undefined);
       }
     };
+
     const channel = supabase
       .channel(uniqueChannelName(`orbit-loc:${userId}:${partnerId}`))
       .on('postgres_changes', { event: '*', schema: 'public', table: 'location_updates', filter: `user_id=eq.${partnerId}` }, applyRealtimeRow)
       .on('postgres_changes', { event: '*', schema: 'public', table: 'location_updates', filter: `user_id=eq.${userId}` }, applyRealtimeRow)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'permissions', filter: `user_id=eq.${partnerId}` }, () => {
+        void loadSharedLocations(userId, partnerId)
+          .then((rows) => {
+            const presentIds = new Set(rows.map((r) => r.user_id));
+            setLocations((prev) => mergeLocationRows(prev.filter((p) => presentIds.has(p.user_id) || p.user_id === userId), rows));
+          })
+          .catch(() => undefined);
+      })
       .subscribe();
-    return () => { void supabase?.removeChannel(channel); };
-  }, [userId, partnerId]);
+
+    let liveChannel: RealtimeChannel | null = null;
+    if (coupleId) {
+      liveChannel = supabase
+        .channel(`orbit-live:${coupleId}`, { config: { broadcast: { self: false } } })
+        .on('broadcast', { event: 'location' }, ({ payload }) => {
+          const next = normalizeLocationRow(payload);
+          if (next && next.user_id === partnerId) {
+            setLocations((prev) => mergeLocationRows(prev, [next]));
+          }
+        })
+        .subscribe();
+      liveChannelRef.current = liveChannel;
+    }
+
+    return () => {
+      if (liveChannelRef.current === liveChannel) liveChannelRef.current = null;
+      void supabase?.removeChannel(channel);
+      if (liveChannel) void supabase?.removeChannel(liveChannel);
+    };
+  }, [userId, partnerId, coupleId]);
 
   const mine = locations.find((point) => point.user_id === userId);
   const partner = locations.find((point) => point.user_id === partnerId);
@@ -361,7 +464,21 @@ export default function OrbitScreen() {
         await setSharingPreferences(next);
         setPreferences(next);
         try {
-          await publishCurrentLocation();
+          await publishCurrentLocation((pos) => {
+            const quick: LocationUpdate = {
+              user_id: userId,
+              latitude: pos.coords.latitude,
+              longitude: pos.coords.longitude,
+              accuracy_meters: pos.coords.accuracy ?? null,
+              battery_level: null,
+              battery_charging: null,
+              network_type: null,
+              network_connected: null,
+              updated_at: new Date(pos.timestamp || Date.now()).toISOString(),
+            };
+            setLocations((prev) => mergeLocationRows(prev, [quick]));
+            broadcastMyLocation(quick);
+          });
         } catch (error) {
           const reverted = { ...next, location_enabled: false, background_location_enabled: false };
           await setSharingPreferences(reverted).catch(() => undefined);
@@ -506,12 +623,26 @@ export default function OrbitScreen() {
   }
 
   async function updateNow() {
-    if (busy) return;
+    if (busy || !userId) return;
     tapHaptic();
     setBusy(true);
     setLocating(true);
     try {
-      await publishCurrentLocation();
+      await publishCurrentLocation((pos) => {
+        const quick: LocationUpdate = {
+          user_id: userId,
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+          accuracy_meters: pos.coords.accuracy ?? null,
+          battery_level: null,
+          battery_charging: null,
+          network_type: null,
+          network_connected: null,
+          updated_at: new Date(pos.timestamp || Date.now()).toISOString(),
+        };
+        setLocations((prev) => mergeLocationRows(prev, [quick]));
+        broadcastMyLocation(quick);
+      });
       await refresh();
     } catch (error) {
       Alert.alert('Could not update location', error instanceof Error ? error.message : 'Please try again.');
