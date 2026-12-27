@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { supabase, uniqueChannelName } from '@/services/supabase';
 import { answerCall, callHref, declineCall, loadIncomingRingingCall, type CallSession } from '@/services/calls';
+import { startCallRingtone, stopCallRingtone } from '@/services/callRingtone';
 import { warningHaptic } from '@/services/haptics';
 import { colors, elevation, fontFamily, touchTarget } from '@/theme/tokens';
 
@@ -65,15 +66,24 @@ export function IncomingCallBanner() {
   }, [userId]);
 
   useEffect(() => {
-    if (!incoming) return;
+    if (!incoming) {
+      stopCallRingtone();
+      return;
+    }
+    if (pathname.startsWith('/call/')) return;
     slideY.setValue(-110);
     Animated.timing(slideY, { toValue: 0, duration: 220, useNativeDriver: true }).start();
-  }, [incoming?.id, slideY]);
+    startCallRingtone();
+    return () => {
+      stopCallRingtone();
+    };
+  }, [incoming?.id, pathname, slideY]);
 
   if (!incoming || pathname.startsWith('/call/')) return null;
 
   async function onAnswer() {
     if (!incoming || busy) return;
+    stopCallRingtone();
     setBusy(true);
     try {
       await answerCall(incoming.id);
@@ -89,6 +99,7 @@ export function IncomingCallBanner() {
 
   async function onDecline() {
     if (!incoming || busy) return;
+    stopCallRingtone();
     setBusy(true);
     try {
       await declineCall(incoming.id);

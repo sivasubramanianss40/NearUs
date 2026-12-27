@@ -14,6 +14,7 @@ import {
 import { sendHeartbeat } from '@/services/pairing';
 import { supabase } from '@/services/supabase';
 import { readCachedAccount } from '@/services/sessionCache';
+import { startCallRingtone, stopCallRingtone } from '@/services/callRingtone';
 import { syncWidgetAuth } from '@/services/widget';
 import { syncKeepScreenOn } from '@/services/keepAwake';
 import { StatusBar } from 'expo-status-bar';
@@ -281,7 +282,14 @@ export default function RootLayout() {
       })
       .catch(() => undefined);
     const subscription = Notifications.addNotificationResponseReceivedListener((response: Notifications.NotificationResponse) => {
+      stopCallRingtone();
       void handleNotificationResponse(response);
+    });
+    const receivedSub = Notifications.addNotificationReceivedListener((notification: Notifications.Notification) => {
+      const data = notification.request.content.data as { kind?: unknown } | undefined;
+      if (data?.kind === 'call') {
+        startCallRingtone();
+      }
     });
     const unsubNativeBar = subscribeNativeQuickBarActions((action) => {
       if (action === 'thinking_of_you') void runQuickThinkingAction();
@@ -295,6 +303,7 @@ export default function RootLayout() {
     });
     return () => {
       subscription.remove();
+      receivedSub.remove();
       unsubNativeBar();
       appSub.remove();
     };
@@ -377,7 +386,14 @@ export default function RootLayout() {
           <Stack.Screen name="join" options={{ animation: 'fade' }} />
           <Stack.Screen name="widget-heartbeat" options={{ presentation: 'modal', animation: 'fade' }} />
           <Stack.Screen name="emergency/index" options={{ presentation: 'modal', animation: 'fade' }} />
-          <Stack.Screen name="call/[id]" options={{ presentation: 'fullScreenModal', animation: 'fade' }} />
+          <Stack.Screen
+            name="call/[id]"
+            options={{
+              presentation: 'card',
+              animation: 'none',
+              contentStyle: { backgroundColor: colors.background },
+            }}
+          />
         </Stack>
         <IncomingCallBanner />
         <EmergencyCallAlert />

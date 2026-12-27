@@ -9,7 +9,12 @@ import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.provider.Settings
 import android.view.WindowManager
 import androidx.glance.appwidget.updateAll
@@ -19,6 +24,82 @@ import expo.modules.kotlin.modules.ModuleDefinition
 
 class NearUsWidgetModule : Module() {
   private var alarmPlayer: MediaPlayer? = null
+  private var callRingPlayer: MediaPlayer? = null
+  private var callRingStopRunnable: Runnable? = null
+  private val mainHandler = Handler(Looper.getMainLooper())
+
+  private fun getVibrator(context: Context): Vibrator? {
+    return try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+      } else {
+        @Suppress("DEPRECATION")
+        context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+      }
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  private fun stopCallRingLocked(context: Context?) {
+    callRingStopRunnable?.let { mainHandler.removeCallbacks(it) }
+    callRingStopRunnable = null
+    try {
+      callRingPlayer?.stop()
+    } catch (_: Throwable) {}
+    try {
+      callRingPlayer?.release()
+    } catch (_: Throwable) {}
+    callRingPlayer = null
+    try {
+      context?.let { getVibrator(it)?.cancel() }
+    } catch (_: Throwable) {}
+  }
+
+  private fun startCallRing(context: Context) {
+    synchronized(this) {
+      stopCallRingLocked(context)
+      val attrs = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+        .build()
+
+      val uri: Uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+        ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        ?: return
+
+      try {
+        val player = MediaPlayer().apply {
+          setAudioAttributes(attrs)
+          setDataSource(context, uri)
+          isLooping = true
+          prepare()
+          start()
+        }
+        callRingPlayer = player
+      } catch (_: Throwable) {
+        stopCallRingLocked(context)
+      }
+
+      try {
+        val vibrator = getVibrator(context)
+        val pattern = longArrayOf(0, 1000, 900)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+          vibrator?.vibrate(VibrationEffect.createWaveform(pattern, 0))
+        } else {
+          @Suppress("DEPRECATION")
+          vibrator?.vibrate(pattern, 0)
+        }
+      } catch (_: Throwable) {}
+
+      // Auto-stop ringtone after 45s so a missed call never rings forever.
+      val stopTask = Runnable {
+        synchronized(this) { stopCallRingLocked(context) }
+      }
+      callRingStopRunnable = stopTask
+      mainHandler.postDelayed(stopTask, 45_000L)
+    }
+  }
 
   private suspend fun refreshAll(context: Context) {
     NearUsGlanceWidget().updateAll(context)
@@ -105,7 +186,11 @@ class NearUsWidgetModule : Module() {
       NearUsQuickBarBridge.listener = null
       NearUsShakeBridge.listener = null
       NearUsShakeBridge.appInForeground = false
-      synchronized(this) { stopAlarmLocked() }
+      val ctx = appContext.reactContext?.applicationContext
+      synchronized(this) {
+        stopAlarmLocked()
+        stopCallRingLocked(ctx)
+      }
     }
 
     AsyncFunction("update") Coroutine { partnerName: String?, lastTouch: String?, showDetails: Boolean ->
@@ -185,6 +270,16 @@ class NearUsWidgetModule : Module() {
 
     AsyncFunction("stopEmergencyAlarm") {
       synchronized(this) { stopAlarmLocked() }
+    }
+
+    AsyncFunction("playCallRingtone") {
+      val context = appContext.reactContext?.applicationContext ?: return@AsyncFunction Unit
+      startCallRing(context)
+    }
+
+    AsyncFunction("stopCallRingtone") {
+      val context = appContext.reactContext?.applicationContext
+      synchronized(this) { stopCallRingLocked(context) }
     }
 
     AsyncFunction("isDndBypassGranted") {

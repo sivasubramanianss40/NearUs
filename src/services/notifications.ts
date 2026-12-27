@@ -13,6 +13,7 @@ export const NOTIFICATION_CHANNELS = {
   moments: 'moments',
   heartbeats: 'heartbeats',
   calls: 'calls',
+  callsRing: 'calls_ring',
   emergency: 'emergency',
   quickBar: 'quick_bar',
   quickBarConfirm: 'quick_bar_confirm',
@@ -93,14 +94,36 @@ export async function setupNotificationPresentation(): Promise<void> {
         lockscreenVisibility: Notifications.AndroidNotificationVisibility.PRIVATE,
       }),
       Notifications.setNotificationChannelAsync(NOTIFICATION_CHANNELS.calls, {
-        name: 'Incoming Calls',
+        name: 'Incoming Calls (Legacy)',
         description: 'Private voice and video calls from your partner.',
         importance: Notifications.AndroidImportance.MAX,
-        sound: 'nearus_moment.wav',
-        vibrationPattern: [0, 500, 300, 500],
+        sound: 'default',
+        vibrationPattern: [0, 1000, 600, 1000, 600, 1000],
         enableLights: true,
         lightColor: '#2DD4BF',
         bypassDnd: true,
+        lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+      }),
+      // Fresh channel ID so already-installed Android devices immediately switch
+      // from the short chime to the system default ringtone + long repeating vibration.
+      Notifications.setNotificationChannelAsync(NOTIFICATION_CHANNELS.callsRing, {
+        name: 'Incoming Calls',
+        description: 'Rings using your phone default ringtone for incoming NearUs voice & video calls.',
+        importance: Notifications.AndroidImportance.MAX,
+        sound: 'default',
+        vibrationPattern: [0, 1000, 600, 1000, 600, 1000, 600, 1000, 600, 1000],
+        enableLights: true,
+        lightColor: '#2DD4BF',
+        enableVibrate: true,
+        bypassDnd: true,
+        audioAttributes: {
+          usage: Notifications.AndroidAudioUsage.NOTIFICATION_RINGTONE,
+          contentType: Notifications.AndroidAudioContentType.SONIFICATION,
+          flags: {
+            enforceAudibility: true,
+            requestHardwareAudioVideoSynchronization: false,
+          },
+        },
         lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
       }),
       Notifications.setNotificationChannelAsync(NOTIFICATION_CHANNELS.emergency, {

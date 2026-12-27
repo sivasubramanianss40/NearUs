@@ -21,6 +21,7 @@ import {
   type LiveKitTokenPayload,
 } from '@/services/calls';
 import { ensureLiveKitGlobals, isLiveKitAvailable, startCallAudioSession, stopCallAudioSession } from '@/services/livekit';
+import { startCallRingtone, stopCallRingtone } from '@/services/callRingtone';
 import { getCoupleE2EEKey } from '@/services/e2ee';
 import type { LiveKitCallView as LiveKitCallViewType, LiveKitConnectionStatus } from '@/components/LiveKitCallView';
 import { getAvatarUrl } from '@/services/profile';
@@ -61,10 +62,12 @@ export default function CallScreen() {
   const [retryingAlert, setRetryingAlert] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [closing, setClosing] = useState(false);
 
   const connectStartedRef = useRef(false);
   const permsRequestedRef = useRef(false);
   const timeoutFiredRef = useRef(false);
+  const leavingRef = useRef(false);
   const mountedRef = useRef(true);
   const prefetchedTokenRef = useRef<{ callId: string; payload: LiveKitTokenPayload } | null>(null);
   const ensurePermsRef = useRef<((isVideoCall: boolean) => Promise<{ mic: boolean; cam: boolean }>) | null>(null);
@@ -81,6 +84,8 @@ export default function CallScreen() {
     connectStartedRef.current = false;
     permsRequestedRef.current = false;
     timeoutFiredRef.current = false;
+    leavingRef.current = false;
+    setClosing(false);
     setLivekitSession(null);
     setE2eeKey(null);
     setElapsedSec(0);
@@ -297,16 +302,31 @@ export default function CallScreen() {
     void connect();
   }, [activeCallId, activeCoupleId, activeCallStatus, activeCallType]);
 
-  // Tear down native call AudioSession when call ends or screen unmounts
+  // Tear down native call AudioSession & ringtone when call ends or screen unmounts
   useEffect(() => {
     if (call && ['ended', 'declined', 'missed'].includes(call.status)) {
+      stopCallRingtone();
       setLivekitSession(null);
       void stopCallAudioSession();
     }
   }, [call]);
 
+  // Continuous default ringtone for incoming ringing calls on the callee's phone.
+  const ringUserId = userId;
+  useEffect(() => {
+    if (!call || !ringUserId) return;
+    if (call.status === 'ringing' && call.callee_id === ringUserId) {
+      startCallRingtone();
+      return () => {
+        stopCallRingtone();
+      };
+    }
+    stopCallRingtone();
+  }, [call?.id, call?.status, call?.callee_id, ringUserId]);
+
   useEffect(() => {
     return () => {
+      stopCallRingtone();
       void stopCallAudioSession();
     };
   }, []);
@@ -353,30 +373,51 @@ export default function CallScreen() {
     return () => clearTimeout(timer);
   }, [call, userId]);
 
-  const leave = () => {
-    if (router.canGoBack()) router.back();
-    else router.replace('/(tabs)');
-  };
+  const leave = useCallback(() => {
+    if (leavingRef.current) return;
+    leavingRef.current = true;
+    stopCallRingtone();
+    // Unmount WebRTC VideoTrack / CameraView BEFORE popping the screen so Android
+    // releases the native SurfaceView cleanly and never leaves a black screen behind.
+    setClosing(true);
+    setLivekitSession(null);
+    setCameraOn(false);
+    void stopCallAudioSession();
+    setTimeout(() => {
+      if (router.canGoBack()) {
+        router.back();
+      } else {
+        router.replace('/(tabs)');
+      }
+    }, 90);
+  }, []);
 
   async function onHangup() {
-    if (!call || busy) return;
+    if (!call || busy || leavingRef.current) return;
     tapHaptic();
     setBusy(true);
+    stopCallRingtone();
+    setClosing(true);
     setLivekitSession(null);
+    setCameraOn(false);
     void stopCallAudioSession();
     try {
-      await endCall(call.id);
-      leave();
+      await Promise.race([
+        endCall(call.id),
+        new Promise<void>((resolve) => setTimeout(resolve, 1500)),
+      ]);
     } catch {
-      leave();
+      // Ignore network error on disconnect — still exit cleanly.
     } finally {
       setBusy(false);
+      leave();
     }
   }
 
   async function onAccept() {
     if (!call || busy) return;
     tapHaptic();
+    stopCallRingtone();
     setBusy(true);
     try {
       await answerCall(call.id);
@@ -390,14 +431,21 @@ export default function CallScreen() {
   }
 
   async function onDecline() {
-    if (!call || busy) return;
+    if (!call || busy || leavingRef.current) return;
     tapHaptic();
+    stopCallRingtone();
     setBusy(true);
+    setClosing(true);
     try {
-      await declineCall(call.id);
-      leave();
+      await Promise.race([
+        declineCall(call.id),
+        new Promise<void>((resolve) => setTimeout(resolve, 1200)),
+      ]);
+    } catch {
+      // Still exit cleanly.
     } finally {
       setBusy(false);
+      leave();
     }
   }
 
@@ -433,13 +481,13 @@ export default function CallScreen() {
   const isCallee = !!(call && userId && call.callee_id === userId);
   const isEnded = !!(call && ['ended', 'declined', 'missed'].includes(call.status));
   const isVideo = call?.call_type === 'video';
-  const liveKitActive = Boolean(call?.status === 'active' && livekitSession && isLiveKitAvailable());
+  const liveKitActive = Boolean(!closing && call?.status === 'active' && livekitSession && isLiveKitAvailable());
   const LiveKitViewComponent = liveKitActive
     ? (require('@/components/LiveKitCallView') as { LiveKitCallView: typeof LiveKitCallViewType }).LiveKitCallView
     : null;
   const hasCamPermission = Boolean(cameraPerm?.granted || camGranted);
-  const showRingingCamera = Boolean(call?.status === 'ringing' && isVideo && cameraOn && hasCamPermission && !liveKitActive);
-  const showActiveFallbackPip = Boolean(call?.status === 'active' && isVideo && cameraOn && hasCamPermission && !liveKitActive);
+  const showRingingCamera = Boolean(!closing && call?.status === 'ringing' && isVideo && cameraOn && hasCamPermission && !liveKitActive);
+  const showActiveFallbackPip = Boolean(!closing && call?.status === 'active' && isVideo && cameraOn && hasCamPermission && !liveKitActive);
 
   const statusLabel = !call
     ? ''
@@ -454,6 +502,10 @@ export default function CallScreen() {
           : call.status === 'missed'
             ? 'No answer'
             : 'Call ended';
+
+  if (closing) {
+    return <View style={styles.root} />;
+  }
 
   return (
     <View
