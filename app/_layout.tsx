@@ -384,8 +384,22 @@ export default function RootLayout() {
           <Stack.Screen name="meetup" options={{ animation: 'fade', contentStyle: { backgroundColor: colors.background } }} />
           <Stack.Screen name="notifications" options={{ animation: 'fade', contentStyle: { backgroundColor: colors.background } }} />
           <Stack.Screen name="join" options={{ animation: 'fade' }} />
-          <Stack.Screen name="widget-heartbeat" options={{ presentation: 'modal', animation: 'fade' }} />
-          <Stack.Screen name="emergency/index" options={{ presentation: 'modal', animation: 'fade' }} />
+          <Stack.Screen
+            name="widget-heartbeat"
+            options={{
+              presentation: 'card',
+              animation: 'none',
+              contentStyle: { backgroundColor: colors.background },
+            }}
+          />
+          <Stack.Screen
+            name="emergency/index"
+            options={{
+              presentation: 'card',
+              animation: 'none',
+              contentStyle: { backgroundColor: colors.background },
+            }}
+          />
           <Stack.Screen
             name="call/[id]"
             options={{

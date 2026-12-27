@@ -389,7 +389,7 @@ export default function CallScreen() {
       } else {
         router.replace('/(tabs)');
       }
-    }, 90);
+    }, 140);
   }, []);
 
   async function onHangup() {

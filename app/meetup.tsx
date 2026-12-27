@@ -295,7 +295,7 @@ export default function MeetupScreen() {
           <ScalePressable
             accessibilityRole="button"
             accessibilityLabel="Back to Home"
-            onPress={() => { tapHaptic(); router.back(); }}
+            onPress={() => { tapHaptic(); if (router.canGoBack()) router.back(); else router.replace('/(tabs)'); }}
             style={styles.backBtn}
           >
             <Ionicons name="chevron-back" size={20} color={colors.text} />

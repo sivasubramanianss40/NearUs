@@ -107,7 +107,7 @@ export default function SignInScreen() {
               <ScalePressable
                 accessibilityRole="button"
                 accessibilityLabel="Back"
-                onPress={() => { tapHaptic(); router.back(); }}
+                onPress={() => { tapHaptic(); if (router.canGoBack()) router.back(); else router.replace('/(auth)/welcome'); }}
                 style={styles.backBtn}
               >
                 <Ionicons name="chevron-back" size={20} color={colors.text} />
