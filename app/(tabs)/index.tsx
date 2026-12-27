@@ -369,14 +369,18 @@ export default function HomeScreen() {
   useEffect(() => {
     void (async () => {
       await hydrate();
+      const refreshTask = refresh();
       if (cacheRef.current) {
-        // Cached Home is already populated — let it paint one frame under the preloader before fading.
-        requestAnimationFrame(() => markBootReady());
-        await refresh();
+        // Wait for Home to refresh (capped at 1.4s on slow networks) so fresh data paints under the preloader.
+        await Promise.race([
+          refreshTask,
+          new Promise<void>((resolve) => { setTimeout(resolve, 1400); }),
+        ]);
       } else {
-        await refresh();
-        requestAnimationFrame(() => markBootReady());
+        await refreshTask;
       }
+      requestAnimationFrame(() => markBootReady());
+      await refreshTask;
       didMountRef.current = true;
     })();
   }, [hydrate, refresh]);

@@ -263,7 +263,7 @@ export default function RootLayout() {
       if (ready) setBootReady(true);
     });
     // Safety cap so deep links or offline cold starts never stall on the preloader.
-    const fallbackTimer = setTimeout(() => markBootReady(), 2400);
+    const fallbackTimer = setTimeout(() => markBootReady(), 4000);
     return () => {
       unsub();
       clearTimeout(fallbackTimer);
@@ -386,7 +386,7 @@ export default function RootLayout() {
         {showPreloader ? (
           <NearUsPreloader
             ready={bootReady}
-            minDurationMs={700}
+            minDurationMs={1100}
             onHidden={() => setShowPreloader(false)}
           />
         ) : null}

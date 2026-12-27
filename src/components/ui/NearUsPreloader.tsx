@@ -17,55 +17,60 @@ type NearUsPreloaderProps = {
  */
 export function NearUsPreloader({
   ready = false,
-  minDurationMs = 700,
+  minDurationMs = 1100,
   onHidden,
 }: NearUsPreloaderProps) {
   const reduced = useReducedMotion();
 
   const overlayOpacity = useRef(new Animated.Value(1)).current;
-  const contentOpacity = useRef(new Animated.Value(reduced ? 1 : 0)).current;
-  const contentScale = useRef(new Animated.Value(reduced ? 1 : 0.96)).current;
+  // Visible on Frame 1 so the user never sees a blank dark flash during JS boot.
+  const contentOpacity = useRef(new Animated.Value(1)).current;
+  const contentScale = useRef(new Animated.Value(0.95)).current;
   const barProgress = useRef(new Animated.Value(0)).current;
 
-  const minDoneRef = useRef(reduced);
+  const minDoneRef = useRef(false);
   const fadingRef = useRef(false);
   const readyRef = useRef(ready);
+  const reducedRef = useRef(reduced);
+  const onHiddenRef = useRef(onHidden);
   readyRef.current = ready;
+  reducedRef.current = reduced;
+  onHiddenRef.current = onHidden;
 
   const tryExit = useRef(() => {
     if (fadingRef.current || !minDoneRef.current || !readyRef.current) return;
     fadingRef.current = true;
     Animated.timing(overlayOpacity, {
       toValue: 0,
-      duration: reduced ? 120 : 260,
+      duration: reducedRef.current ? 160 : 320,
       easing: Easing.out(Easing.cubic),
       useNativeDriver: true,
     }).start(({ finished }) => {
-      if (finished) onHidden?.();
+      if (finished) onHiddenRef.current?.();
     });
   }).current;
 
+  // Enforce the minimum visible duration once on mount (never short-circuit when reduced motion resolves).
   useEffect(() => {
-    if (reduced) {
+    const minTimer = setTimeout(() => {
       minDoneRef.current = true;
       tryExit();
+    }, minDurationMs);
+    return () => clearTimeout(minTimer);
+  }, [minDurationMs, tryExit]);
+
+  useEffect(() => {
+    if (reduced) {
+      contentScale.setValue(1);
       return;
     }
 
-    Animated.parallel([
-      Animated.timing(contentOpacity, {
-        toValue: 1,
-        duration: 280,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-      Animated.timing(contentScale, {
-        toValue: 1,
-        duration: 320,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: true,
-      }),
-    ]).start();
+    Animated.timing(contentScale, {
+      toValue: 1,
+      duration: 360,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
 
     const barLoop = Animated.loop(
       Animated.sequence([
@@ -84,16 +89,10 @@ export function NearUsPreloader({
     );
     barLoop.start();
 
-    const minTimer = setTimeout(() => {
-      minDoneRef.current = true;
-      tryExit();
-    }, minDurationMs);
-
     return () => {
-      clearTimeout(minTimer);
       barLoop.stop();
     };
-  }, [reduced, minDurationMs, contentOpacity, contentScale, barProgress, tryExit]);
+  }, [reduced, contentScale, barProgress]);
 
   useEffect(() => {
     if (ready) tryExit();
@@ -151,7 +150,8 @@ const styles = StyleSheet.create({
     backgroundColor: colors.background,
     alignItems: 'center',
     justifyContent: 'center',
-    zIndex: 100,
+    zIndex: 999,
+    elevation: 999,
   },
   center: {
     alignItems: 'center',
