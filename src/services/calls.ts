@@ -39,13 +39,40 @@ export type CallDeliveryStatus = {
 };
 
 const callDeliveryMap = new Map<string, CallDeliveryStatus>();
+const deliveryListeners = new Map<string, Set<(status: CallDeliveryStatus) => void>>();
+
+function emitDeliveryStatus(callId: string, status: CallDeliveryStatus) {
+  callDeliveryMap.set(callId, status);
+  const subs = deliveryListeners.get(callId);
+  if (subs) {
+    subs.forEach((cb) => cb(status));
+  }
+}
+
+export function subscribeCallDeliveryStatus(
+  callId: string,
+  cb: (status: CallDeliveryStatus) => void,
+): () => void {
+  const existing = callDeliveryMap.get(callId);
+  if (existing) cb(existing);
+  let set = deliveryListeners.get(callId);
+  if (!set) {
+    set = new Set();
+    deliveryListeners.set(callId, set);
+  }
+  set.add(cb);
+  return () => {
+    set?.delete(cb);
+    if (set && set.size === 0) deliveryListeners.delete(callId);
+  };
+}
 
 export function getCallDeliveryStatus(callId: string): CallDeliveryStatus | null {
   return callDeliveryMap.get(callId) ?? null;
 }
 
 export async function retryCallNotification(callId: string): Promise<CallDeliveryStatus> {
-  callDeliveryMap.set(callId, { state: 'sending' });
+  emitDeliveryStatus(callId, { state: 'sending' });
   try {
     const res = await dispatchCallNotification(callId);
     const sent = res?.sent ?? 0;
@@ -54,12 +81,12 @@ export async function retryCallNotification(callId: string): Promise<CallDeliver
       : res?.suppressed
         ? { state: 'suppressed', sent: 0, suppressed: res.suppressed }
         : { state: 'failed', sent: 0, error: 'Push delivery was not confirmed.' };
-    callDeliveryMap.set(callId, status);
+    emitDeliveryStatus(callId, status);
     return status;
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Could not reach notification service.';
     const status: CallDeliveryStatus = { state: 'failed', sent: 0, error: msg };
-    callDeliveryMap.set(callId, status);
+    emitDeliveryStatus(callId, status);
     return status;
   }
 }
@@ -69,11 +96,10 @@ export async function startCall(type: CallType): Promise<string> {
   const { data: callId, error } = await supabase.rpc('start_call', { kind: type });
   if (error) throw error;
   if (typeof callId !== 'string') throw new Error('The server did not return a call ID.');
-  callDeliveryMap.set(callId, { state: 'sending' });
-  await Promise.allSettled([
-    retryCallNotification(callId),
-    logSecurityEvent('call_started', { call_type: type }),
-  ]);
+  emitDeliveryStatus(callId, { state: 'sending' });
+  // Fire push dispatch & security audit log in background so the call screen opens INSTANTLY.
+  void retryCallNotification(callId);
+  void logSecurityEvent('call_started', { call_type: type }).catch(() => undefined);
   return callId;
 }
 

@@ -15,6 +15,7 @@ import {
   requestLiveKitToken,
   retryCallNotification,
   startCall,
+  subscribeCallDeliveryStatus,
   type CallDeliveryStatus,
   type CallSession,
   type LiveKitTokenPayload,
@@ -22,7 +23,7 @@ import {
 import { ensureLiveKitGlobals, isLiveKitAvailable, startCallAudioSession, stopCallAudioSession } from '@/services/livekit';
 import type { LiveKitCallView as LiveKitCallViewType, LiveKitConnectionStatus } from '@/components/LiveKitCallView';
 import { getAvatarUrl } from '@/services/profile';
-import { resolveConnectedUser } from '@/services/sessionCache';
+import { readCachedAccount, resolveConnectedUser } from '@/services/sessionCache';
 import { successHaptic, tapHaptic } from '@/services/haptics';
 import { ScalePressable } from '@/components/ui/Motion';
 import { Avatar } from '@/components/ui/Avatar';
@@ -62,6 +63,7 @@ export default function CallScreen() {
   const permsRequestedRef = useRef(false);
   const timeoutFiredRef = useRef(false);
   const mountedRef = useRef(true);
+  const prefetchedTokenRef = useRef<{ callId: string; payload: LiveKitTokenPayload } | null>(null);
   const ensurePermsRef = useRef<((isVideoCall: boolean) => Promise<{ mic: boolean; cam: boolean }>) | null>(null);
 
   useEffect(() => {
@@ -83,6 +85,17 @@ export default function CallScreen() {
     setPermDenied(null);
     setDeliveryStatus(callId ? getCallDeliveryStatus(callId) : null);
     setRetryingAlert(false);
+    if (prefetchedTokenRef.current?.callId !== callId) {
+      prefetchedTokenRef.current = null;
+    }
+  }, [callId]);
+
+  // Subscribe to background push delivery status updates dispatched by startCall()
+  useEffect(() => {
+    if (!callId) return;
+    return subscribeCallDeliveryStatus(callId, (status) => {
+      if (mountedRef.current) setDeliveryStatus(status);
+    });
   }, [callId]);
 
   const loadState = useCallback(async () => {
@@ -91,30 +104,54 @@ export default function CallScreen() {
       return;
     }
     try {
-      const user = await resolveConnectedUser();
-      if (!user) return;
-      setUserId(user.id);
-      const session = await loadCall(callId);
+      // Frame-0 instant partner name hydration from cache (no waiting on profile query)
+      void readCachedAccount()
+        .then((cached) => {
+          if (!mountedRef.current || !cached) return;
+          if (cached.partnerName) setPartnerName((prev) => (prev === 'Your partner' ? cached.partnerName! : prev));
+        })
+        .catch(() => undefined);
+
+      // Fetch user and call session in parallel instead of sequentially
+      const [user, session] = await Promise.all([
+        resolveConnectedUser(),
+        loadCall(callId),
+      ]);
+      if (!mountedRef.current) return;
+      if (user) setUserId(user.id);
       setCall(session);
-      if (session) {
+      setLoading(false);
+
+      if (session && user) {
         setCameraOn(session.call_type === 'video');
         setSpeakerOn(session.call_type === 'video');
         const otherId = session.caller_id === user.id ? session.callee_id : session.caller_id;
+        // Prefetch LiveKit token while ringing so connect is INSTANT the moment answered
+        if (session.status === 'ringing') {
+          void requestLiveKitToken(session.couple_id, session.id)
+            .then((payload) => {
+              if (mountedRef.current) {
+                prefetchedTokenRef.current = { callId: session.id, payload };
+              }
+            })
+            .catch(() => undefined);
+        }
         const { data: profile } = await supabase
           .from('profiles')
           .select('display_name,avatar_url')
           .eq('id', otherId)
           .maybeSingle();
+        if (!mountedRef.current) return;
         if (profile?.display_name) setPartnerName(profile.display_name);
         if (profile?.avatar_url) {
           const av = await getAvatarUrl(profile.avatar_url).catch(() => null);
-          if (av) setPartnerPhoto(av);
+          if (av && mountedRef.current) setPartnerPhoto(av);
         }
       }
     } catch (error) {
       Alert.alert('Could not load call', error instanceof Error ? error.message : 'Please try again.');
     } finally {
-      setLoading(false);
+      if (mountedRef.current) setLoading(false);
     }
   }, [callId]);
 
@@ -152,7 +189,7 @@ export default function CallScreen() {
           }
         })
         .catch(() => undefined);
-    }, 2500);
+    }, 1500);
     return () => {
       active = false;
       clearInterval(timer);
@@ -213,10 +250,14 @@ export default function CallScreen() {
         await ensurePermsRef.current(isVideoCall);
       }
       try {
+        const prefetched =
+          prefetchedTokenRef.current?.callId === activeCallId
+            ? prefetchedTokenRef.current.payload
+            : null;
         const [payload] = await Promise.all([
-          requestLiveKitToken(activeCoupleId, activeCallId),
-          // Give Android ~180ms to fully release the ringing CameraView preview before WebRTC opens it.
-          isVideoCall ? new Promise<void>((resolve) => setTimeout(resolve, 180)) : Promise.resolve(),
+          prefetched ? Promise.resolve(prefetched) : requestLiveKitToken(activeCoupleId, activeCallId),
+          // Give Android ~100ms to cleanly release the ringing CameraView preview before WebRTC opens it.
+          isVideoCall ? new Promise<void>((resolve) => setTimeout(resolve, 100)) : Promise.resolve(),
         ]);
         if (!mountedRef.current) return;
         const nativeReady = ensureLiveKitGlobals() && isLiveKitAvailable();
