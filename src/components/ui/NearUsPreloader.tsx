@@ -17,7 +17,7 @@ type NearUsPreloaderProps = {
  */
 export function NearUsPreloader({
   ready = false,
-  minDurationMs = 1100,
+  minDurationMs = 350,
   onHidden,
 }: NearUsPreloaderProps) {
   const reduced = useReducedMotion();
@@ -42,7 +42,7 @@ export function NearUsPreloader({
     fadingRef.current = true;
     Animated.timing(overlayOpacity, {
       toValue: 0,
-      duration: reducedRef.current ? 160 : 320,
+      duration: reducedRef.current ? 120 : 180,
       easing: Easing.out(Easing.cubic),
       useNativeDriver: true,
     }).start(({ finished }) => {
@@ -67,7 +67,7 @@ export function NearUsPreloader({
 
     Animated.timing(contentScale, {
       toValue: 1,
-      duration: 360,
+      duration: 200,
       easing: Easing.out(Easing.cubic),
       useNativeDriver: true,
     }).start();

@@ -499,7 +499,7 @@ export default function RootLayout() {
         {showPreloader ? (
           <NearUsPreloader
             ready={bootReady}
-            minDurationMs={1100}
+            minDurationMs={350}
             onHidden={() => setShowPreloader(false)}
           />
         ) : null}
