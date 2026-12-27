@@ -503,6 +503,9 @@ export default function HomeScreen() {
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'heartbeat_events', filter: `couple_id=eq.${coupleId}` }, () => {
         void refreshMessages();
       })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'meetups', filter: `couple_id=eq.${coupleId}` }, () => {
+        void loadMeetupState(coupleId).then(setMeetupState).catch(() => undefined);
+      })
       .subscribe();
     return () => { void supabase?.removeChannel(ch); };
   }, [coupleId]);

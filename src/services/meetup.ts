@@ -58,12 +58,12 @@ export async function loadMeetupState(coupleId: string): Promise<MeetupState> {
   if (!supabase) return local;
 
   try {
-    const { data, error } = await supabase
+    const { data, error, count } = await supabase
       .from('meetups')
-      .select('id,started_at,ended_at,gap_days')
+      .select('id,started_at,ended_at,gap_days', { count: 'exact' })
       .eq('couple_id', coupleId)
       .order('started_at', { ascending: false })
-      .limit(50);
+      .limit(1);
 
     if (error) {
       if (isMissingMeetupsTable(error)) return local;
@@ -77,7 +77,7 @@ export async function loadMeetupState(coupleId: string): Promise<MeetupState> {
       activeMeetupStartedAt: latest.ended_at === null ? latest.started_at : null,
       lastMetAt: latest.ended_at ?? latest.started_at,
       lastGapDays: typeof latest.gap_days === 'number' ? latest.gap_days : local.lastGapDays,
-      meetCount: data.length,
+      meetCount: typeof count === 'number' ? count : Math.max(local.meetCount, data.length),
     };
     await writeLocal(coupleId, next);
     return next;
@@ -99,10 +99,9 @@ export async function confirmMeetupNow(coupleId: string, prevGapDays: number): P
   await writeLocal(coupleId, next);
 
   if (supabase) {
-    try {
-      await supabase.rpc('confirm_meetup', { prev_gap_days: Math.max(0, prevGapDays) });
-    } catch {
-      // Local state still works until migration 202612260005 is applied.
+    const { error } = await supabase.rpc('confirm_meetup', { prev_gap_days: Math.max(0, prevGapDays) });
+    if (error && !isMissingMeetupsTable(error)) {
+      throw error;
     }
   }
   return next;
@@ -120,10 +119,9 @@ export async function endMeetupNow(coupleId: string): Promise<MeetupState> {
   await writeLocal(coupleId, next);
 
   if (supabase) {
-    try {
-      await supabase.rpc('end_meetup');
-    } catch {
-      // Local state still works until migration 202612260005 is applied.
+    const { error } = await supabase.rpc('end_meetup');
+    if (error && !isMissingMeetupsTable(error)) {
+      throw error;
     }
   }
   return next;
@@ -208,9 +206,13 @@ export function daysSinceLastMet(
 ): number | null {
   const ref = lastMetAt ?? pairedSince;
   if (!ref) return null;
-  const ts = new Date(ref).getTime();
-  if (Number.isNaN(ts)) return null;
-  return Math.max(0, Math.floor((nowMs - ts) / 86_400_000));
+  const dt = new Date(ref);
+  if (Number.isNaN(dt.getTime())) return null;
+  const now = new Date(nowMs);
+  // Compare local calendar dates so e.g. last night at 10 PM reads "1 day ago" this morning.
+  const refDay = Date.UTC(dt.getFullYear(), dt.getMonth(), dt.getDate());
+  const nowDay = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.max(0, Math.round((nowDay - refDay) / 86_400_000));
 }
 
 export function formatLastMetShort(days: number | null, currentlyTogether: boolean): string {
