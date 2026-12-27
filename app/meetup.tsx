@@ -362,7 +362,6 @@ export default function MeetupScreen() {
                 containerStyle={styles.fullWidth}
                 style={styles.byeBtn}
               >
-                <Ionicons name="hand-left-outline" size={16} color="#DCE6E2" />
                 <Text style={styles.byeBtnText}>Bye, take care</Text>
               </ScalePressable>
             </View>
@@ -491,7 +490,6 @@ export default function MeetupScreen() {
                 containerStyle={styles.fullWidth}
                 style={styles.byeBtn}
               >
-                <Ionicons name="hand-left-outline" size={16} color="#DCE6E2" />
                 <Text style={styles.byeBtnText}>Bye, take care</Text>
               </ScalePressable>
             </View>
