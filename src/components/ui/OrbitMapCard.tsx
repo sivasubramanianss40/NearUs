@@ -76,9 +76,27 @@ function computeAutoZoom(
   return MIN_ZOOM;
 }
 
+function worldPxToLatLon(wx: number, wy: number, zoom: number, tileSize = BASE_TILE_SIZE): { lat: number; lon: number } {
+  const worldScale = tileSize * 2 ** zoom;
+  const lon = ((wx / worldScale) * 360 - 180 + 540) % 360 - 180;
+  const n = Math.PI - (2 * Math.PI * wy) / worldScale;
+  const lat = clampLat((180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n))));
+  return { lat, lon };
+}
+
 function touchDistance(touches: readonly { pageX: number; pageY: number }[]): number {
   if (touches.length < 2) return 0;
   return Math.hypot(touches[0].pageX - touches[1].pageX, touches[0].pageY - touches[1].pageY);
+}
+
+function touchMidpoint(touches: readonly { locationX: number; locationY: number }[]): { x: number; y: number } {
+  if (touches.length < 2) {
+    return touches[0] ? { x: touches[0].locationX, y: touches[0].locationY } : { x: 0, y: 0 };
+  }
+  return {
+    x: (touches[0].locationX + touches[1].locationX) / 2,
+    y: (touches[0].locationY + touches[1].locationY) / 2,
+  };
 }
 
 type OrbitMapCardProps = {
@@ -91,6 +109,7 @@ type OrbitMapCardProps = {
   distanceText?: string;
   bearing?: string;
   loading?: boolean;
+  onMapInteract?: (active: boolean) => void;
 };
 
 /**
@@ -112,16 +131,29 @@ export function OrbitMapCard({
   distanceText,
   bearing,
   loading = false,
+  onMapInteract,
 }: OrbitMapCardProps) {
   const [box, setBox] = useState({ w: 340, h: CARD_HEIGHT });
   const [mode, setMode] = useState<'auto' | 'partner'>('auto');
   const [layer, setLayer] = useState<MapLayer>('satellite');
-  const [zoomOffset, setZoomOffset] = useState(0);
+  const [manualCenter, setManualCenter] = useState<{ lat: number; lon: number } | null>(null);
+  const [manualZoom, setManualZoom] = useState<number | null>(null);
 
   const pinchScale = useRef(new Animated.Value(1)).current;
+  const panTranslate = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
+
   const pinchStartDistRef = useRef<number | null>(null);
+  const pinchStartMidRef = useRef<{ x: number; y: number } | null>(null);
+  const wasPinchingRef = useRef(false);
   const currentRatioRef = useRef(1);
+  const panStartRef = useRef<{ x: number; y: number; dx: number; dy: number }>({ x: 0, y: 0, dx: 0, dy: 0 });
+  const onMapInteractRef = useRef(onMapInteract);
+  onMapInteractRef.current = onMapInteract;
+
   const zoomRef = useRef(16);
+  const centerRef = useRef<{ lat: number; lon: number }>({ lat: 0, lon: 0 });
+  const boxRef = useRef(box);
+  boxRef.current = box;
 
   const focusPoint = partner ?? mine;
   const bothPresent = !!(mine && partner);
@@ -144,16 +176,6 @@ export function OrbitMapCard({
     void AsyncStorage.setItem(LAYER_KEY, next).catch(() => undefined);
   };
 
-  useEffect(() => {
-    setZoomOffset(0);
-  }, [
-    partner?.latitude?.toFixed(3),
-    partner?.longitude?.toFixed(3),
-    mine?.latitude?.toFixed(3),
-    mine?.longitude?.toFixed(3),
-    mode,
-  ]);
-
   const baseZoom = useMemo(() => {
     if (!focusPoint) return 16;
     return bothPresent && mode === 'auto'
@@ -161,59 +183,142 @@ export function OrbitMapCard({
       : 16;
   }, [focusPoint, bothPresent, mode, mine, partner, box.w, box.h]);
 
-  const zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, baseZoom + zoomOffset));
+  const zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, manualZoom ?? baseZoom));
   zoomRef.current = zoom;
+
+  const autoCenter = useMemo(() => {
+    if (!focusPoint) return { lat: 0, lon: 0 };
+    if (bothPresent && mode === 'auto') {
+      const pm = latLonToWorldPx(mine!.latitude, mine!.longitude, zoom, BASE_TILE_SIZE);
+      const pp = latLonToWorldPx(partner!.latitude, partner!.longitude, zoom, BASE_TILE_SIZE);
+      const cx = (pm.x + pp.x) / 2;
+      // Offset south so both pins sit clearly above the frosted bottom overlay strip.
+      const cy = (pm.y + pp.y) / 2 + 44;
+      return worldPxToLatLon(cx, cy, zoom, BASE_TILE_SIZE);
+    }
+    const p = latLonToWorldPx(focusPoint.latitude, focusPoint.longitude, zoom, BASE_TILE_SIZE);
+    return worldPxToLatLon(p.x, p.y + 42, zoom, BASE_TILE_SIZE);
+  }, [focusPoint, bothPresent, mode, mine, partner, zoom]);
+
+  const activeCenter = manualCenter ?? autoCenter;
+  centerRef.current = activeCenter;
 
   const commitZoomDelta = (delta: number) => {
     if (!delta) return;
-    setZoomOffset((prev) => {
-      const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, baseZoom + prev + delta));
-      return nextZoom - baseZoom;
-    });
+    const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoomRef.current + delta));
+    setManualZoom(nextZoom);
+    if (!manualCenter) {
+      setManualCenter(centerRef.current);
+    }
+  };
+
+  const commitPanAndZoom = (dx: number, dy: number, ratio: number, focal: { x: number; y: number } | null) => {
+    const startZ = zoomRef.current;
+    const startCenter = centerRef.current;
+    const b = boxRef.current;
+    const startPx = latLonToWorldPx(startCenter.lat, startCenter.lon, startZ, BASE_TILE_SIZE);
+
+    if (ratio !== 1 && focal) {
+      const delta = Math.round(Math.log2(ratio));
+      const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, startZ + delta));
+      const scaleFactor = 2 ** (nextZoom - startZ);
+      // Keep whichever exact spot the user pinched centered under their fingers.
+      const focalOffsetX = focal.x - b.w / 2;
+      const focalOffsetY = focal.y - b.h / 2;
+      const focalWorldX = startPx.x + focalOffsetX - dx;
+      const focalWorldY = startPx.y + focalOffsetY - dy;
+      const newCenterWorldX = focalWorldX * scaleFactor - focalOffsetX;
+      const newCenterWorldY = focalWorldY * scaleFactor - focalOffsetY;
+      const nextCenter = worldPxToLatLon(newCenterWorldX, newCenterWorldY, nextZoom, BASE_TILE_SIZE);
+      setManualZoom(nextZoom);
+      setManualCenter(nextCenter);
+      if (delta !== 0) tapHaptic();
+      return;
+    }
+
+    if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
+      const nextCenter = worldPxToLatLon(startPx.x - dx, startPx.y - dy, startZ, BASE_TILE_SIZE);
+      setManualCenter(nextCenter);
+      setManualZoom(startZ);
+    }
   };
 
   const panResponder = useRef(
     PanResponder.create({
       onStartShouldSetPanResponderCapture: (evt) => evt.nativeEvent.touches.length >= 2,
-      onMoveShouldSetPanResponderCapture: (evt) => evt.nativeEvent.touches.length >= 2,
+      onMoveShouldSetPanResponderCapture: (evt, gs) =>
+        evt.nativeEvent.touches.length >= 2 || Math.hypot(gs.dx, gs.dy) > 6,
       onPanResponderTerminationRequest: () => false,
       onShouldBlockNativeResponder: () => true,
       onPanResponderGrant: (evt) => {
-        const d = touchDistance(evt.nativeEvent.touches);
-        pinchStartDistRef.current = d > 0 ? d : null;
-        currentRatioRef.current = 1;
-      },
-      onPanResponderMove: (evt) => {
+        onMapInteractRef.current?.(true);
         const touches = evt.nativeEvent.touches;
-        if (touches.length < 2) return;
-        const dist = touchDistance(touches);
-        if (pinchStartDistRef.current === null || pinchStartDistRef.current <= 0) {
-          pinchStartDistRef.current = dist;
+        panStartRef.current = { x: 0, y: 0, dx: 0, dy: 0 };
+        currentRatioRef.current = 1;
+        if (touches.length >= 2) {
+          wasPinchingRef.current = true;
+          pinchStartDistRef.current = touchDistance(touches) || null;
+          pinchStartMidRef.current = touchMidpoint(touches);
+        } else {
+          wasPinchingRef.current = false;
+          pinchStartDistRef.current = null;
+          pinchStartMidRef.current = null;
+        }
+      },
+      onPanResponderMove: (evt, gs) => {
+        const touches = evt.nativeEvent.touches;
+        if (touches.length >= 2) {
+          wasPinchingRef.current = true;
+          const dist = touchDistance(touches);
+          const mid = touchMidpoint(touches);
+          if (pinchStartDistRef.current === null || pinchStartDistRef.current <= 0) {
+            pinchStartDistRef.current = dist;
+            pinchStartMidRef.current = mid;
+            return;
+          }
+          const clampedRatio = Math.max(0.35, Math.min(3.5, dist / pinchStartDistRef.current));
+          currentRatioRef.current = clampedRatio;
+          pinchScale.setValue(clampedRatio);
+          if (pinchStartMidRef.current) {
+            const mdx = mid.x - pinchStartMidRef.current.x;
+            const mdy = mid.y - pinchStartMidRef.current.y;
+            panStartRef.current.dx = mdx;
+            panStartRef.current.dy = mdy;
+            panTranslate.setValue({ x: mdx, y: mdy });
+          }
           return;
         }
-        const rawRatio = dist / pinchStartDistRef.current;
-        const clampedRatio = Math.max(0.35, Math.min(3.2, rawRatio));
-        currentRatioRef.current = clampedRatio;
-        pinchScale.setValue(clampedRatio);
+
+        // Ignore single-finger tail right after lifting one finger from a pinch.
+        if (wasPinchingRef.current) return;
+        panStartRef.current.dx = gs.dx;
+        panStartRef.current.dy = gs.dy;
+        panTranslate.setValue({ x: gs.dx, y: gs.dy });
       },
       onPanResponderRelease: () => {
-        const ratio = currentRatioRef.current;
+        const dx = panStartRef.current.dx;
+        const dy = panStartRef.current.dy;
+        const ratio = wasPinchingRef.current ? currentRatioRef.current : 1;
+        const focal = wasPinchingRef.current ? pinchStartMidRef.current : null;
         pinchStartDistRef.current = null;
+        pinchStartMidRef.current = null;
+        wasPinchingRef.current = false;
         currentRatioRef.current = 1;
+        panStartRef.current = { x: 0, y: 0, dx: 0, dy: 0 };
         pinchScale.setValue(1);
-        const delta = Math.round(Math.log2(ratio));
-        if (delta !== 0) {
-          tapHaptic();
-          setZoomOffset((prev) => {
-            const next = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoomRef.current + delta));
-            return prev + (next - zoomRef.current);
-          });
-        }
+        panTranslate.setValue({ x: 0, y: 0 });
+        onMapInteractRef.current?.(false);
+        commitPanAndZoom(dx, dy, ratio, focal);
       },
       onPanResponderTerminate: () => {
         pinchStartDistRef.current = null;
+        pinchStartMidRef.current = null;
+        wasPinchingRef.current = false;
         currentRatioRef.current = 1;
+        panStartRef.current = { x: 0, y: 0, dx: 0, dy: 0 };
         pinchScale.setValue(1);
+        panTranslate.setValue({ x: 0, y: 0 });
+        onMapInteractRef.current?.(false);
       },
     }),
   ).current;
@@ -226,27 +331,7 @@ export function OrbitMapCard({
     const overZoomScale = 2 ** (zoom - tileZoom);
     const renderedTileSize = BASE_TILE_SIZE * overZoomScale;
 
-    let centerLat = focusPoint.latitude;
-    let centerLon = focusPoint.longitude;
-    const worldScale = renderedTileSize * 2 ** tileZoom;
-
-    if (bothPresent && mode === 'auto') {
-      const pm = latLonToWorldPx(mine!.latitude, mine!.longitude, tileZoom, renderedTileSize);
-      const pp = latLonToWorldPx(partner!.latitude, partner!.longitude, tileZoom, renderedTileSize);
-      const cx = (pm.x + pp.x) / 2;
-      // Offset south so both pins sit clearly above the frosted bottom overlay strip.
-      const cy = (pm.y + pp.y) / 2 + 44;
-      centerLon = (cx / worldScale) * 360 - 180;
-      const n = Math.PI - (2 * Math.PI * cy) / worldScale;
-      centerLat = (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
-    } else {
-      const p = latLonToWorldPx(focusPoint.latitude, focusPoint.longitude, tileZoom, renderedTileSize);
-      const cy = p.y + 42;
-      const n = Math.PI - (2 * Math.PI * cy) / worldScale;
-      centerLat = (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
-    }
-
-    const centerPx = latLonToWorldPx(centerLat, centerLon, tileZoom, renderedTileSize);
+    const centerPx = latLonToWorldPx(activeCenter.lat, activeCenter.lon, tileZoom, renderedTileSize);
     const originX = centerPx.x - box.w / 2;
     const originY = centerPx.y - box.h / 2;
 
@@ -290,7 +375,7 @@ export function OrbitMapCard({
       myPos: mine ? toScreen(mine) : null,
       partnerPos: partner ? toScreen(partner) : null,
     };
-  }, [focusPoint, layer, zoom, bothPresent, mine, partner, mode, box.w, box.h]);
+  }, [focusPoint, layer, zoom, activeCenter.lat, activeCenter.lon, mine, partner, box.w, box.h]);
 
   if (loading) {
     return (
@@ -364,9 +449,18 @@ export function OrbitMapCard({
         if (lw > 0 && lh > 0) setBox({ w: lw, h: lh });
       }}
     >
-      {/* Pinch-scalable tile layer */}
+      {/* Free-pan + focal pinch-scalable tile layer */}
       <Animated.View
-        style={[StyleSheet.absoluteFill, { transform: [{ scale: pinchScale }] }]}
+        style={[
+          StyleSheet.absoluteFill,
+          {
+            transform: [
+              { translateX: panTranslate.x },
+              { translateY: panTranslate.y },
+              { scale: pinchScale },
+            ],
+          },
+        ]}
         pointerEvents="box-none"
       >
         {mapState.tiles.map((tile) => (
@@ -486,19 +580,35 @@ export function OrbitMapCard({
         >
           <Ionicons name="remove" size={17} color={colors.text} />
         </Pressable>
-        {bothPresent ? (
+        {bothPresent || manualCenter !== null || manualZoom !== null ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={mode === 'auto' ? `Focus on ${partnerName}` : 'Fit both locations'}
+            accessibilityLabel={
+              manualCenter !== null || manualZoom !== null
+                ? 'Recenter map'
+                : mode === 'auto'
+                  ? `Focus on ${partnerName}`
+                  : 'Fit both locations'
+            }
             onPress={() => {
               tapHaptic();
-              setMode((m) => (m === 'auto' ? 'partner' : 'auto'));
-              setZoomOffset(0);
+              if (manualCenter !== null || manualZoom !== null) {
+                setManualCenter(null);
+                setManualZoom(null);
+              } else {
+                setMode((m) => (m === 'auto' ? 'partner' : 'auto'));
+              }
             }}
             style={({ pressed }) => [styles.cornerBtn, pressed && styles.pressed]}
           >
             <Ionicons
-              name={mode === 'auto' ? 'locate-outline' : 'scan-outline'}
+              name={
+                manualCenter !== null || manualZoom !== null
+                  ? 'locate'
+                  : mode === 'auto'
+                    ? 'locate-outline'
+                    : 'scan-outline'
+              }
               size={15}
               color={colors.accent}
             />

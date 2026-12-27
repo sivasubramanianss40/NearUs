@@ -91,6 +91,7 @@ export default function OrbitScreen() {
   const [locating, setLocating] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [mapInteracting, setMapInteracting] = useState(false);
   const [, setClockTick] = useState(0);
   const updatingRef = useRef(false);
   const focusedRef = useRef(false);
@@ -674,6 +675,7 @@ export default function OrbitScreen() {
           },
         ]}
         showsVerticalScrollIndicator={false}
+        scrollEnabled={!mapInteracting}
         refreshing={refreshing}
         onRefresh={() => { setRefreshing(true); void refresh(); }}
       >
@@ -739,6 +741,7 @@ export default function OrbitScreen() {
               distanceText={distanceText}
               bearing={bearing}
               loading={locating}
+              onMapInteract={setMapInteracting}
             />
 
             {fgPermission === Location.PermissionStatus.DENIED ? (
