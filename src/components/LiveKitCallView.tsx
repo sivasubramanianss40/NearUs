@@ -158,9 +158,19 @@ function LiveKitCallStage({
   const remoteTrack = tracks.find(
     (t) => isTrackReference(t) && !t.participant.isLocal && !t.publication.isMuted,
   );
-  const localTrack = tracks.find(
+  const localFromList = tracks.find(
     (t) => isTrackReference(t) && t.participant.isLocal,
   );
+  const localPub = localParticipant.getTrackPublication(Track.Source.Camera);
+  const localTrack =
+    localFromList ??
+    (localPub && localPub.videoTrack
+      ? {
+          participant: localParticipant,
+          publication: localPub,
+          source: Track.Source.Camera as const,
+        }
+      : undefined);
   const partnerJoined = remoteParticipants.length > 0;
   const partnerSpeaking = remoteParticipants.some((p) => p.isSpeaking);
 

@@ -196,7 +196,11 @@ export default function CallScreen() {
         await ensurePermsRef.current(isVideoCall);
       }
       try {
-        const payload = await requestLiveKitToken(activeCoupleId, activeCallId);
+        const [payload] = await Promise.all([
+          requestLiveKitToken(activeCoupleId, activeCallId),
+          // Give Android ~180ms to fully release the ringing CameraView preview before WebRTC opens it.
+          isVideoCall ? new Promise<void>((resolve) => setTimeout(resolve, 180)) : Promise.resolve(),
+        ]);
         if (!mountedRef.current) return;
         const nativeReady = ensureLiveKitGlobals() && isLiveKitAvailable();
         if (nativeReady) {
@@ -356,7 +360,9 @@ export default function CallScreen() {
   const LiveKitViewComponent = liveKitActive
     ? (require('@/components/LiveKitCallView') as { LiveKitCallView: typeof LiveKitCallViewType }).LiveKitCallView
     : null;
-  const showLocalPreview = !!(call?.status === 'active' && isVideo && cameraOn && cameraPerm?.granted && !liveKitActive);
+  const hasCamPermission = Boolean(cameraPerm?.granted || camGranted);
+  const showRingingCamera = Boolean(call?.status === 'ringing' && isVideo && cameraOn && hasCamPermission && !liveKitActive);
+  const showActiveFallbackPip = Boolean(call?.status === 'active' && isVideo && cameraOn && hasCamPermission && !liveKitActive);
 
   const statusLabel = !call
     ? ''
@@ -406,6 +412,14 @@ export default function CallScreen() {
         />
       ) : null}
 
+      {/* Full-screen live camera preview while ringing (like WhatsApp / FaceTime) */}
+      {showRingingCamera ? (
+        <View style={StyleSheet.absoluteFill} pointerEvents="none">
+          <CameraView style={StyleSheet.absoluteFill} facing={cameraFacing} />
+          <View style={styles.ringingScrim} />
+        </View>
+      ) : null}
+
       {/* Top bar */}
       <View style={styles.topRow}>
         <Pressable
@@ -419,11 +433,25 @@ export default function CallScreen() {
         <Text style={styles.callTypeLabel}>
           {isVideo ? 'VIDEO CALL' : 'VOICE CALL'}
         </Text>
-        <View style={styles.topSpacer} />
+        {showRingingCamera ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Switch camera"
+            onPress={() => {
+              tapHaptic();
+              setCameraFacing((f) => (f === 'front' ? 'back' : 'front'));
+            }}
+            style={styles.topIconBtn}
+          >
+            <Ionicons name="camera-reverse-outline" size={18} color={colors.text} />
+          </Pressable>
+        ) : (
+          <View style={styles.topSpacer} />
+        )}
       </View>
 
-      {/* Local camera preview PiP */}
-      {showLocalPreview ? (
+      {/* Local camera preview PiP (fallback when active without LiveKit) */}
+      {showActiveFallbackPip ? (
         <View style={[styles.previewCard, { top: Math.max(insets.top + 68, 80) }]}>
           <CameraView style={StyleSheet.absoluteFill} facing={cameraFacing} />
           <Pressable
@@ -681,6 +709,10 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     letterSpacing: 1.4,
   },
+  ringingScrim: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'rgba(9, 16, 15, 0.42)',
+  },
   topSpacer: { width: 40 },
 
   previewCard: {
@@ -712,6 +744,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 12,
+    zIndex: 4,
   },
   avatarRing: {
     width: 116,
