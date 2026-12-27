@@ -279,6 +279,7 @@ export default function CallScreen() {
 
   useEffect(() => {
     if (!activeCallId || !activeCoupleId || activeCallStatus !== 'active' || connectStartedRef.current) return;
+    if (isCameraViewType(activeCallType) && !userId) return;
     connectStartedRef.current = true;
 
     const connect = async () => {
@@ -341,7 +342,7 @@ export default function CallScreen() {
     };
 
     void connect();
-  }, [activeCallId, activeCoupleId, activeCallStatus, activeCallType]);
+  }, [activeCallId, activeCoupleId, activeCallStatus, activeCallType, userId, call?.caller_id]);
 
   // Tear down native call AudioSession & ringtone when call ends or screen unmounts
   useEffect(() => {
@@ -606,9 +607,11 @@ export default function CallScreen() {
             ? `${requestedLens.toUpperCase()} CAMERA VIEW`
             : isSharer
               ? 'SHARING CAMERA'
-              : isVideo
-                ? 'VIDEO CALL'
-                : 'VOICE CALL'}
+              : isOneWayCamera
+                ? 'CAMERA CHECK-IN'
+                : isVideo
+                  ? 'VIDEO CALL'
+                  : 'VOICE CALL'}
         </Text>
         {showRingingCamera ? (
           <Pressable
@@ -751,7 +754,7 @@ export default function CallScreen() {
                   style={styles.primaryBar}
                 >
                   <Ionicons name={isVideo ? 'videocam' : 'call'} size={17} color="#061412" />
-                  <Text style={styles.primaryBarText}>Call again</Text>
+                  <Text style={styles.primaryBarText}>{isOneWayCamera ? 'View again' : 'Call again'}</Text>
                 </ScalePressable>
                 <ScalePressable
                   accessibilityRole="button"
