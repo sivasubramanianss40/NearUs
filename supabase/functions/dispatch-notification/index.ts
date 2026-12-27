@@ -213,8 +213,8 @@ Deno.serve(async (request) => {
         : 'Tap Answer to connect privately on NearUs.';
     channelId = isOneWay ? 'moments' : 'calls_ring';
     sound = isOneWay ? 'nearus_moment.wav' : 'default';
-    categoryId = 'call';
-    interruptionLevel = 'time-sensitive';
+    categoryId = isOneWay ? 'checkin' : 'call';
+    interruptionLevel = isOneWay ? 'active' : 'time-sensitive';
     extraData = { call_id: call.id, call_type: call.call_type, partner_name: callerName };
   } else {
     const { data: event, error: emEventError } = await admin

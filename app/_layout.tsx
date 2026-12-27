@@ -104,11 +104,11 @@ async function handleNotificationResponse(response: Notifications.NotificationRe
     if (text) await sendHeartbeat('custom', text.slice(0, 240)).catch(() => undefined);
     return;
   }
-  if (actionId === NOTIFICATION_ACTIONS.declineCall && callId) {
+  if ((actionId === NOTIFICATION_ACTIONS.declineCall || actionId === NOTIFICATION_ACTIONS.declineCheckin) && callId) {
     await declineCall(callId).catch(() => undefined);
     return;
   }
-  if (actionId === NOTIFICATION_ACTIONS.answerCall && callId) {
+  if ((actionId === NOTIFICATION_ACTIONS.answerCall || actionId === NOTIFICATION_ACTIONS.allowCheckin) && callId) {
     await answerCall(callId).catch(() => undefined);
     router.push(callHref(callId));
     return;
@@ -286,8 +286,13 @@ export default function RootLayout() {
       void handleNotificationResponse(response);
     });
     const receivedSub = Notifications.addNotificationReceivedListener((notification: Notifications.Notification) => {
-      const data = notification.request.content.data as { kind?: unknown } | undefined;
-      if (data?.kind === 'call') {
+      const data = notification.request.content.data as { kind?: unknown; call_type?: unknown } | undefined;
+      if (
+        data?.kind === 'call' &&
+        data.call_type !== 'camera_front' &&
+        data.call_type !== 'camera_back' &&
+        data.call_type !== 'audio_listen'
+      ) {
         startCallRingtone();
       }
     });

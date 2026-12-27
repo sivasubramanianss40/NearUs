@@ -40,7 +40,12 @@ export function IncomingCallBanner() {
     }
 
     const fetchPartnerAndSet = async (call: CallSession | null) => {
-      if (!call) { setIncoming(null); return; }
+      // One-way Live camera/audio check-ins arrive strictly via calm notification (Allow & share / Decline),
+      // never as an intrusive phone-call banner.
+      if (!call || isOneWayCheckinType(call.call_type)) {
+        setIncoming(null);
+        return;
+      }
       setIncoming(call);
       warningHaptic();
       const { data } = await supabase!.from('profiles').select('display_name').eq('id', call.caller_id).maybeSingle();

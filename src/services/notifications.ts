@@ -24,6 +24,7 @@ export const NOTIFICATION_CATEGORIES = {
   heartbeat: 'heartbeat',
   moment: 'moment',
   call: 'call',
+  checkin: 'checkin',
   emergency: 'emergency',
   quickBar: 'quick_bar',
 } as const;
@@ -35,6 +36,8 @@ export const NOTIFICATION_ACTIONS = {
   sendHeart: 'send_heart',
   answerCall: 'answer_call',
   declineCall: 'decline_call',
+  allowCheckin: 'allow_checkin',
+  declineCheckin: 'decline_checkin',
   ackEmergency: 'ack_emergency',
   callPartner: 'call_partner',
   openSos: 'open_sos',
@@ -199,6 +202,18 @@ export async function setupNotificationPresentation(): Promise<void> {
       },
       {
         identifier: NOTIFICATION_ACTIONS.declineCall,
+        buttonTitle: 'Decline',
+        options: { opensAppToForeground: false, isDestructive: true },
+      },
+    ]),
+    Notifications.setNotificationCategoryAsync(NOTIFICATION_CATEGORIES.checkin, [
+      {
+        identifier: NOTIFICATION_ACTIONS.allowCheckin,
+        buttonTitle: 'Allow & share',
+        options: { opensAppToForeground: true },
+      },
+      {
+        identifier: NOTIFICATION_ACTIONS.declineCheckin,
         buttonTitle: 'Decline',
         options: { opensAppToForeground: false, isDestructive: true },
       },
