@@ -70,6 +70,7 @@ const NOTIFICATIONS_ROUTE = '/notifications' as unknown as Href;
 const NOTIF_LAST_SEEN_KEY = (uid: string) => `nearus.notifications.last-seen.${uid}`;
 const HERO_PHOTO_KEY = (uid: string) => `nearus.home.partner-photo.${uid}`;
 const HERO_ADJUST_KEY = (uid: string) => `nearus.home.partner-photo-adjust.${uid}`;
+const HERO_NAT_KEY = (uid: string) => `nearus.home.partner-photo-nat.${uid}`;
 
 const QUICK_ORBS: {
   type: Exclude<HeartbeatType, 'custom'>;
@@ -245,9 +246,10 @@ export default function HomeScreen() {
     cacheRef.current = cached;
     setAccountLoaded(true);
     try {
-      const [savedHero, savedAdj, savedSeen] = await Promise.all([
+      const [savedHero, savedAdj, savedNat, savedSeen] = await Promise.all([
         AsyncStorage.getItem(HERO_PHOTO_KEY(cached.userId)),
         AsyncStorage.getItem(HERO_ADJUST_KEY(cached.userId)),
+        AsyncStorage.getItem(HERO_NAT_KEY(cached.userId)),
         AsyncStorage.getItem(NOTIF_LAST_SEEN_KEY(cached.userId)),
       ]);
       if (savedHero) setLocalPartnerPhoto(savedHero);
@@ -256,6 +258,12 @@ export default function HomeScreen() {
         const parsed = JSON.parse(savedAdj) as Partial<HeroPhotoAdjust>;
         if (typeof parsed.zoom === 'number' && typeof parsed.panX === 'number' && typeof parsed.panY === 'number') {
           setHeroAdjust({ zoom: parsed.zoom, panX: parsed.panX, panY: parsed.panY });
+        }
+      }
+      if (savedNat) {
+        const parsedNat = JSON.parse(savedNat) as Partial<{ w: number; h: number }>;
+        if (typeof parsedNat.w === 'number' && parsedNat.w > 0 && typeof parsedNat.h === 'number' && parsedNat.h > 0) {
+          setPhotoNat({ w: parsedNat.w, h: parsedNat.h });
         }
       }
       if (cached.pairing?.id) {
@@ -638,10 +646,15 @@ export default function HomeScreen() {
   };
 
   const saveHeroAdjust = async (next: HeroPhotoAdjust, measuredNat: { w: number; h: number } | null) => {
-    if (measuredNat?.w && measuredNat?.h) setPhotoNat(measuredNat);
     setHeroAdjust(next);
-    if (userId) {
-      await AsyncStorage.setItem(HERO_ADJUST_KEY(userId), JSON.stringify(next)).catch(() => undefined);
+    const writes: [string, string][] = [];
+    if (userId) writes.push([HERO_ADJUST_KEY(userId), JSON.stringify(next)]);
+    if (measuredNat?.w && measuredNat?.h) {
+      setPhotoNat(measuredNat);
+      if (userId) writes.push([HERO_NAT_KEY(userId), JSON.stringify(measuredNat)]);
+    }
+    if (writes.length) {
+      await AsyncStorage.multiSet(writes).catch(() => undefined);
     }
     successHaptic();
   };
@@ -912,9 +925,16 @@ export default function HomeScreen() {
     };
   }, [partnerActive, dotPulse]);
 
+  // Compare base path without signed `?token=...` query so refreshes of the SAME photo
+  // never wipe `photoNat` or snap your saved zoom/pan adjustment.
+  const partnerPhotoIdentity = partnerPhoto ? partnerPhoto.split('?')[0] : null;
+  const lastPhotoIdRef = useRef<string | null>(null);
   useEffect(() => {
-    setPhotoNat(null);
-  }, [partnerPhoto]);
+    if (lastPhotoIdRef.current !== null && lastPhotoIdRef.current !== partnerPhotoIdentity) {
+      setPhotoNat(null);
+    }
+    lastPhotoIdRef.current = partnerPhotoIdentity;
+  }, [partnerPhotoIdentity]);
 
   return (
     <View style={styles.root}>
@@ -949,7 +969,13 @@ export default function HomeScreen() {
                 resizeMode="cover"
                 onLoad={(e) => {
                   const src = e.nativeEvent.source;
-                  if (src?.width && src?.height) setPhotoNat({ w: src.width, h: src.height });
+                  if (src?.width && src?.height) {
+                    const nextNat = { w: src.width, h: src.height };
+                    setPhotoNat(nextNat);
+                    if (userId) {
+                      void AsyncStorage.setItem(HERO_NAT_KEY(userId), JSON.stringify(nextNat)).catch(() => undefined);
+                    }
+                  }
                 }}
                 onError={() => {
                   // If a cached signed URL expired (>1h), drop it so fallback or refresh takes over cleanly.
