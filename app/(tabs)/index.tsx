@@ -634,7 +634,8 @@ export default function HomeScreen() {
     successHaptic();
   };
 
-  const saveHeroAdjust = async (next: HeroPhotoAdjust) => {
+  const saveHeroAdjust = async (next: HeroPhotoAdjust, measuredNat: { w: number; h: number } | null) => {
+    if (measuredNat?.w && measuredNat?.h) setPhotoNat(measuredNat);
     setHeroAdjust(next);
     if (userId) {
       await AsyncStorage.setItem(HERO_ADJUST_KEY(userId), JSON.stringify(next)).catch(() => undefined);
@@ -1322,11 +1323,11 @@ export default function HomeScreen() {
           uri={partnerPhoto}
           initialAdjust={heroAdjust}
           initialPhotoNat={photoNat}
-          previewHeight={heroBox.h}
+          previewBox={heroBox}
           greetingText={getTimeGreeting()}
           firstName={firstName}
           onClose={() => setAdjustOpen(false)}
-          onSave={(next) => void saveHeroAdjust(next)}
+          onSave={(next, measuredNat) => void saveHeroAdjust(next, measuredNat)}
         />
       ) : null}
     </View>

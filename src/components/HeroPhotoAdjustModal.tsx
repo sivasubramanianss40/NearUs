@@ -35,19 +35,20 @@ export function computeHeroImageStyle(
       height: '100%' as const,
     };
   }
+  const safeZoom = Number.isFinite(adjust.zoom) ? Math.max(1, Math.min(2.6, adjust.zoom)) : 1;
   const baseScale = Math.max(box.w / photoNat.w, box.h / photoNat.h);
-  const scale = baseScale * Math.max(1, Math.min(2.6, adjust.zoom));
-  const dispW = photoNat.w * scale;
-  const dispH = photoNat.h * scale;
+  const scale = baseScale * safeZoom;
+  const dispW = Math.ceil(photoNat.w * scale);
+  const dispH = Math.ceil(photoNat.h * scale);
 
   const extraX = Math.max(0, dispW - box.w);
   const extraY = Math.max(0, dispH - box.h);
 
-  const clampedPanX = Math.max(-1, Math.min(1, adjust.panX));
-  const clampedPanY = Math.max(0, Math.min(1, adjust.panY));
+  const clampedPanX = Number.isFinite(adjust.panX) ? Math.max(-1, Math.min(1, adjust.panX)) : 0;
+  const clampedPanY = Number.isFinite(adjust.panY) ? Math.max(0, Math.min(1, adjust.panY)) : 0;
 
-  const left = -extraX / 2 + clampedPanX * (extraX / 2);
-  const top = -extraY * clampedPanY;
+  const left = Math.round(-extraX / 2 + clampedPanX * (extraX / 2));
+  const top = Math.round(-extraY * clampedPanY);
 
   return {
     position: 'absolute' as const,
@@ -68,11 +69,11 @@ type Props = {
   uri: string;
   initialAdjust: HeroPhotoAdjust;
   initialPhotoNat?: { w: number; h: number } | null;
-  previewHeight: number;
+  previewBox: { w: number; h: number };
   greetingText: string;
   firstName: string;
   onClose: () => void;
-  onSave: (next: HeroPhotoAdjust) => void;
+  onSave: (next: HeroPhotoAdjust, measuredNat: { w: number; h: number } | null) => void;
 };
 
 export function HeroPhotoAdjustModal({
@@ -80,7 +81,7 @@ export function HeroPhotoAdjustModal({
   uri,
   initialAdjust,
   initialPhotoNat = null,
-  previewHeight,
+  previewBox,
   greetingText,
   firstName,
   onClose,
@@ -91,12 +92,14 @@ export function HeroPhotoAdjustModal({
   const [adjust, setAdjust] = useState<HeroPhotoAdjust>(initialAdjust);
   const [photoNat, setPhotoNat] = useState<{ w: number; h: number } | null>(initialPhotoNat);
 
-  const previewW = width;
-  // Match Home's actual heroBox height pixel-for-pixel so saved framing is exact.
-  const previewH = Math.max(280, Math.min(previewHeight, Math.round(height * 0.64)));
+  // Use Home's EXACT hero width & height so the crop matches pixel-for-pixel.
+  const previewW = previewBox.w > 0 ? previewBox.w : width;
+  const maxSafeH = Math.max(260, height - (Math.max(insets.top + 10, 20) + Math.max(insets.bottom + 20, 28) + 210));
+  const previewH = previewBox.h > 0 ? Math.min(previewBox.h, maxSafeH) : Math.min(360, maxSafeH);
 
   const adjustRef = useRef(adjust);
   const photoNatRef = useRef(photoNat);
+  const previewWRef = useRef(previewW);
   const previewHRef = useRef(previewH);
   const dragStartRef = useRef<{ panX: number; panY: number; zoom: number; dx: number; dy: number } | null>(null);
   const pinchStartRef = useRef<{ dist: number; zoom: number } | null>(null);
@@ -104,6 +107,7 @@ export function HeroPhotoAdjustModal({
 
   adjustRef.current = adjust;
   photoNatRef.current = photoNat;
+  previewWRef.current = previewW;
   previewHRef.current = previewH;
 
   useEffect(() => {
@@ -156,10 +160,11 @@ export function HeroPhotoAdjustModal({
 
         const start = dragStartRef.current;
         const cur = adjustRef.current;
-        const baseScale = nat ? Math.max(previewW / nat.w, curH / nat.h) : 1;
-        const dispW = nat ? nat.w * baseScale * cur.zoom : previewW;
-        const dispH = nat ? nat.h * baseScale * cur.zoom : curH;
-        const extraX = Math.max(0, dispW - previewW);
+        const curW = previewWRef.current;
+        const baseScale = nat ? Math.max(curW / nat.w, curH / nat.h) : 1;
+        const dispW = nat ? Math.ceil(nat.w * baseScale * cur.zoom) : curW;
+        const dispH = nat ? Math.ceil(nat.h * baseScale * cur.zoom) : curH;
+        const extraX = Math.max(0, dispW - curW);
         const extraY = Math.max(0, dispH - curH);
 
         const moveX = gs.dx - start.dx;
@@ -214,7 +219,7 @@ export function HeroPhotoAdjustModal({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Save photo position"
-            onPress={() => { tapHaptic(); onSave(adjust); onClose(); }}
+            onPress={() => { tapHaptic(); onSave(adjust, photoNat); onClose(); }}
             style={[styles.headerBtn, styles.saveBtn]}
           >
             <Text style={styles.saveText}>Save</Text>
@@ -235,6 +240,8 @@ export function HeroPhotoAdjustModal({
                 if (src?.width && src?.height) setPhotoNat({ w: src.width, h: src.height });
               }}
             />
+            <View pointerEvents="none" style={styles.frameHairlineTop} />
+            <View pointerEvents="none" style={styles.frameHairlineBottom} />
             <Svg style={StyleSheet.absoluteFill} width="100%" height="100%" pointerEvents="none">
               <Defs>
                 <LinearGradient id="adjLeft" x1="0%" y1="50%" x2="72%" y2="50%">
@@ -372,10 +379,23 @@ const styles = StyleSheet.create({
   frame: {
     overflow: 'hidden',
     backgroundColor: colors.surface,
-    borderTopWidth: 1,
-    borderBottomWidth: 1,
-    borderColor: 'rgba(45, 212, 191, 0.28)',
     position: 'relative',
+  },
+  frameHairlineTop: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 1,
+    backgroundColor: 'rgba(45, 212, 191, 0.34)',
+  },
+  frameHairlineBottom: {
+    position: 'absolute',
+    bottom: 0,
+    left: 0,
+    right: 0,
+    height: 1,
+    backgroundColor: 'rgba(45, 212, 191, 0.34)',
   },
   guideOverlay: {
     position: 'absolute',
