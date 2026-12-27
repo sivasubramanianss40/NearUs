@@ -187,7 +187,9 @@ export default function CallScreen() {
         'postgres_changes',
         { event: 'UPDATE', schema: 'public', table: 'call_sessions', filter: `id=eq.${callId}` },
         (payload) => {
-          setCall(payload.new as CallSession);
+          if (!leavingRef.current && mountedRef.current) {
+            setCall(payload.new as CallSession);
+          }
         },
       )
       .subscribe();
@@ -204,7 +206,7 @@ export default function CallScreen() {
     const timer = setInterval(() => {
       void loadCall(callId)
         .then((latest) => {
-          if (active && latest && latest.status !== 'ringing') {
+          if (active && !leavingRef.current && mountedRef.current && latest && latest.status !== 'ringing') {
             setCall(latest);
           }
         })
@@ -464,9 +466,12 @@ export default function CallScreen() {
       }
     };
     if (hadVideoSurface) {
-      // Unmount ONLY the native VideoTrack/CameraView surfaces for one frame
-      // while keeping the call screen visible so there is never a black flash.
-      requestAnimationFrame(() => exit());
+      // Unmount native SurfaceView layers (CameraView / VideoTrack) for two frames
+      // while keeping the solid obsidian call backdrop painted so SurfaceFlinger
+      // finishes releasing the hardware layer before revealing (tabs) underneath.
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => exit());
+      });
     } else {
       exit();
     }

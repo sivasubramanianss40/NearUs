@@ -483,10 +483,12 @@ export default function RootLayout() {
           <Stack.Screen
             name="call/[id]"
             options={{
-              presentation: 'card',
+              // Keep (tabs) attached & painted underneath in ScreenStack.kt so
+              // declining/ending a call never detaches or re-draws the tab tree.
+              presentation: 'transparentModal',
               animation: 'none',
               freezeOnBlur: false,
-              contentStyle: { backgroundColor: colors.background },
+              contentStyle: { backgroundColor: 'transparent' },
             }}
           />
         </Stack>

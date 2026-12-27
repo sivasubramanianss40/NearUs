@@ -1,6 +1,7 @@
 import { NativeModules, Platform } from 'react-native';
 
 let globalsRegistered = false;
+let audioSessionActive = false;
 
 /** Returns true only when the native LiveKit binary is compiled into this build. */
 export function isLiveKitAvailable(): boolean {
@@ -61,6 +62,7 @@ export async function startCallAudioSession(preferSpeaker: boolean): Promise<voi
       },
     });
     await AudioSession.startAudioSession();
+    audioSessionActive = true;
     await applyCallAudioOutput(preferSpeaker);
   } catch {
     // Non-fatal: call can continue with default OS routing.
@@ -90,6 +92,8 @@ export async function applyCallAudioOutput(speakerOn: boolean): Promise<void> {
 }
 
 export async function stopCallAudioSession(): Promise<void> {
+  if (!audioSessionActive) return;
+  audioSessionActive = false;
   const livekit = loadLiveKitRuntime();
   if (!livekit) return;
   try {
