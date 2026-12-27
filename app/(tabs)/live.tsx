@@ -546,7 +546,7 @@ export default function LiveScreen() {
               size={15}
               color={toastTone === 'warn' ? '#FCA5A5' : toastTone === 'sending' ? colors.textMuted : colors.accent}
             />
-            <Text style={styles.toastText} numberOfLines={1}>{toastText}</Text>
+            <Text style={styles.toastText} numberOfLines={2}>{toastText}</Text>
           </View>
         </Animated.View>
       ) : null}

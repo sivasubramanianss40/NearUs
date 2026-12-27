@@ -201,7 +201,7 @@ function FloatingTabBar({
               toastTone === 'sending' && styles.toastDotSending,
             ]}
           />
-          <Text style={styles.toastText} numberOfLines={1}>{toast}</Text>
+          <Text style={styles.toastText} numberOfLines={2}>{toast}</Text>
         </Animated.View>
       ) : null}
 

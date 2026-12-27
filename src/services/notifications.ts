@@ -297,12 +297,34 @@ export async function getPushRegistrationStatus(): Promise<PushStatus> {
     SecureStore.getItemAsync(DEVICE_SESSION_ID).catch(() => null),
   ]);
   const permissionGranted = perm?.granted === true;
-  const registered = typeof sessionId === 'string' && sessionId.length > 0;
   if (!permissionGranted) {
-    return { ready: false, permissionGranted: false, registered, reason: 'Notification permission is off' };
+    return { ready: false, permissionGranted: false, registered: false, reason: 'Notification permission is off' };
   }
-  if (!registered) {
+  if (!sessionId) {
     return { ready: false, permissionGranted: true, registered: false, reason: 'Tap to register this device' };
+  }
+  // Verify the session is actually active (not revoked) on Supabase so Settings never reports a false green status.
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('device_sessions')
+        .select('id,revoked_at,push_token')
+        .eq('id', sessionId)
+        .maybeSingle();
+      if (!error) {
+        if (!data || data.revoked_at !== null || !data.push_token) {
+          await SecureStore.deleteItemAsync(DEVICE_SESSION_ID).catch(() => undefined);
+          return {
+            ready: false,
+            permissionGranted: true,
+            registered: false,
+            reason: 'Device not active on server — tap to re-register',
+          };
+        }
+      }
+    } catch {
+      // Offline: fall back to local session existence.
+    }
   }
   return { ready: true, permissionGranted: true, registered: true };
 }

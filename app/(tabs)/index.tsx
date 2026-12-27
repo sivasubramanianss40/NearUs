@@ -1337,7 +1337,7 @@ export default function HomeScreen() {
               size={15}
               color={toastTone === 'warn' ? colors.dangerText : toastTone === 'sending' ? colors.textMuted : colors.accent}
             />
-            <Text style={styles.toastText} numberOfLines={1}>{toastText}</Text>
+            <Text style={styles.toastText} numberOfLines={2}>{toastText}</Text>
           </View>
         </Animated.View>
       ) : null}
@@ -1809,7 +1809,8 @@ const styles = StyleSheet.create({
     gap: 7,
     paddingHorizontal: 14,
     paddingVertical: 9,
-    borderRadius: radius.pill,
+    borderRadius: 18,
+    maxWidth: '96%',
     backgroundColor: 'rgba(12, 22, 20, 0.96)',
     borderWidth: 1,
     borderColor: 'rgba(45, 212, 191, 0.32)',
