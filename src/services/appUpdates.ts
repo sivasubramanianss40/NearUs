@@ -14,26 +14,34 @@ export type AppRelease = {
   created_at: string;
 };
 
-export type UpdateCheckResult = {
-  installedVersion: string;
-  installedBuild: number;
-  latestApkVersion: string | null;
-  latestApkBuild: number | null;
-  otaId: string | null;
-  apkUpdate: AppRelease | null;
-  otaAvailable: boolean;
-  otaChecked: boolean;
-  apkChecked: boolean;
-  error?: string;
-};
+export type UpdateCheckResult =
+  | {
+      status: 'update_available';
+      installedVersion: string;
+      installedBuild: number;
+      release: AppRelease;
+    }
+  | {
+      status: 'up_to_date';
+      installedVersion: string;
+      installedBuild: number;
+      latestVersion: string | null;
+      latestBuild: number | null;
+    }
+  | {
+      status: 'unavailable';
+      installedVersion: string;
+      installedBuild: number;
+      reason: string;
+    };
 
 type NativeVersionModule = {
   getAppVersionCode?: () => Promise<number>;
 };
 
 // Known runtimeVersion fingerprint -> EAS Android versionCode map for builds
-// shipped before native `getAppVersionCode()` was added (so build 18 never
-// reports a false APK update when `Constants.nativeBuildVersion` is missing).
+// shipped before native `getAppVersionCode()` was added so already-installed
+// builds (like 18) never trigger a false APK update prompt.
 const KNOWN_RUNTIME_BUILDS: Record<string, number> = {
   b2ca13f1828d510f8554e35f176842c6fdad0266: 18,
   c48f58800e62d58a14327c4ebd3862e5b7259c68: 16,
@@ -43,6 +51,10 @@ const KNOWN_RUNTIME_BUILDS: Record<string, number> = {
 };
 
 let nativeBuildCache: number | null = null;
+
+function isExpoGo(): boolean {
+  return Constants.appOwnership === 'expo';
+}
 
 function readSyncBuildCode(): number {
   if (nativeBuildCache && nativeBuildCache > 0) return nativeBuildCache;
@@ -81,112 +93,127 @@ async function resolveTrueBuildCode(): Promise<number> {
 export function getInstalledAppInfo(): {
   version: string;
   buildCode: number;
-  otaId: string | null;
   label: string;
 } {
   const version = Constants.expoConfig?.version ?? '1.0.0';
   const buildCode = readSyncBuildCode();
-  const otaId = Updates.isEnabled && Updates.updateId ? Updates.updateId.slice(0, 8) : null;
-  const parts = [`v${version}`];
-  if (buildCode > 0) parts.push(`build ${buildCode}`);
-  if (otaId) parts.push(`ota ${otaId}`);
   return {
     version,
     buildCode,
-    otaId,
-    label: parts.join(' · '),
+    label: buildCode > 0 ? `v${version} · build ${buildCode}` : `v${version}`,
   };
 }
 
 /**
- * Checks BOTH:
- * 1. Latest rebuilt APK in `public.app_releases` (for native code updates)
- * 2. Latest published EAS OTA update (`expo-updates`) for instant JS updates
+ * Checks strictly against seeded APK builds in `public.app_releases` (Android).
+ * - If a newer build (`version_code > installedBuild`) is seeded -> `update_available`
+ * - If installed build is already >= latest seeded build (or none seeded) -> `up_to_date`
+ * - Never triggers a false "Download & install" popup when versionCode cannot be determined.
+ *
+ * (JS-only OTA updates run automatically in the background via `app/_layout.tsx`.)
  */
 export async function checkForAppUpdates(): Promise<UpdateCheckResult> {
   const version = Constants.expoConfig?.version ?? '1.0.0';
   const buildCode = await resolveTrueBuildCode();
-  const otaId = Updates.isEnabled && Updates.updateId ? Updates.updateId.slice(0, 8) : null;
-  let apkUpdate: AppRelease | null = null;
-  let latestApkVersion: string | null = null;
-  let latestApkBuild: number | null = null;
-  let apkChecked = false;
-  let otaAvailable = false;
-  let otaChecked = false;
-  const errors: string[] = [];
 
-  const apkTask = (async () => {
-    if (!supabase || Platform.OS !== 'android') return;
-    try {
-      const { data, error } = await supabase
-        .from('app_releases')
-        .select('id,platform,version_name,version_code,apk_url,release_notes,created_at')
-        .eq('platform', 'android')
-        .order('version_code', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      if (error) {
-        // Silently ignore if optional app_releases migration hasn't been run yet.
-        if (!/does not exist|schema cache|PGRST205/i.test(error.message)) {
-          errors.push(error.message);
-        }
-        return;
-      }
-      apkChecked = true;
-      if (data && typeof data.version_code === 'number') {
-        latestApkBuild = data.version_code;
-        latestApkVersion = typeof data.version_name === 'string' ? data.version_name : null;
-      }
-      if (
-        data &&
-        typeof data.apk_url === 'string' &&
-        data.apk_url.startsWith('https://') &&
-        typeof data.version_code === 'number' &&
-        buildCode > 0 &&
-        data.version_code > buildCode
-      ) {
-        apkUpdate = data as AppRelease;
-      }
-    } catch (err) {
-      errors.push(err instanceof Error ? err.message : 'Could not check APK releases.');
-    }
-  })();
-
-  const otaTask = (async () => {
-    if (!Updates.isEnabled) return;
-    try {
-      const res = await Updates.checkForUpdateAsync();
-      otaChecked = true;
-      otaAvailable = Boolean(res.isAvailable);
-    } catch (err) {
-      errors.push(err instanceof Error ? err.message : 'Could not check OTA updates.');
-    }
-  })();
-
-  await Promise.all([apkTask, otaTask]);
-
-  return {
-    installedVersion: version,
-    installedBuild: buildCode,
-    latestApkVersion,
-    latestApkBuild,
-    otaId,
-    apkUpdate,
-    otaAvailable,
-    otaChecked,
-    apkChecked,
-    ...(errors.length ? { error: errors[0] } : {}),
-  };
-}
-
-export async function downloadAndReloadOta(): Promise<{ reloaded: boolean; message?: string }> {
-  if (!Updates.isEnabled) {
-    return { reloaded: false, message: 'OTA updates are not enabled in this environment (Expo Go).' };
+  if (Platform.OS !== 'android') {
+    return {
+      status: 'up_to_date',
+      installedVersion: version,
+      installedBuild: buildCode,
+      latestVersion: version,
+      latestBuild: buildCode || null,
+    };
   }
-  const fetched = await Updates.fetchUpdateAsync();
-  if (!fetched.isNew) {
-    return { reloaded: false, message: 'Already on the latest update.' };
+
+  if (isExpoGo()) {
+    return {
+      status: 'unavailable',
+      installedVersion: version,
+      installedBuild: buildCode,
+      reason: 'Build update checks work inside your installed NearUs APK.',
+    };
   }
-  await Updates.reloadAsync();
-  return { reloaded: true };
+
+  if (!supabase) {
+    return {
+      status: 'unavailable',
+      installedVersion: version,
+      installedBuild: buildCode,
+      reason: 'Could not reach Supabase right now. Check your connection.',
+    };
+  }
+
+  if (buildCode <= 0) {
+    return {
+      status: 'unavailable',
+      installedVersion: version,
+      installedBuild: 0,
+      reason: 'Could not read the installed build number. Please try after installing the latest APK.',
+    };
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('app_releases')
+      .select('id,platform,version_name,version_code,apk_url,release_notes,created_at')
+      .eq('platform', 'android')
+      .order('version_code', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (error) {
+      if (/does not exist|schema cache|PGRST205/i.test(error.message)) {
+        return {
+          status: 'up_to_date',
+          installedVersion: version,
+          installedBuild: buildCode,
+          latestVersion: null,
+          latestBuild: null,
+        };
+      }
+      return {
+        status: 'unavailable',
+        installedVersion: version,
+        installedBuild: buildCode,
+        reason: error.message,
+      };
+    }
+
+    if (!data) {
+      return {
+        status: 'up_to_date',
+        installedVersion: version,
+        installedBuild: buildCode,
+        latestVersion: null,
+        latestBuild: null,
+      };
+    }
+
+    const release = data as AppRelease;
+    const validUrl = typeof release.apk_url === 'string' && release.apk_url.startsWith('https://');
+    if (validUrl && typeof release.version_code === 'number' && release.version_code > buildCode) {
+      return {
+        status: 'update_available',
+        installedVersion: version,
+        installedBuild: buildCode,
+        release,
+      };
+    }
+
+    return {
+      status: 'up_to_date',
+      installedVersion: version,
+      installedBuild: buildCode,
+      latestVersion: release.version_name ?? null,
+      latestBuild: typeof release.version_code === 'number' ? release.version_code : null,
+    };
+  } catch (err) {
+    return {
+      status: 'unavailable',
+      installedVersion: version,
+      installedBuild: buildCode,
+      reason: err instanceof Error ? err.message : 'Could not check for updates.',
+    };
+  }
 }

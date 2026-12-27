@@ -27,7 +27,7 @@ import {
 } from '@/services/quickBar';
 import { getShakeSosEnabled, isBatteryUnrestricted, openVendorAutostartSettings, requestUnrestrictedBattery, setShakeSosEnabled } from '@/services/shakeSos';
 import { getKeepScreenOnEnabled, setKeepScreenOnEnabled } from '@/services/keepAwake';
-import { checkForAppUpdates, downloadAndReloadOta, getInstalledAppInfo } from '@/services/appUpdates';
+import { checkForAppUpdates, getInstalledAppInfo } from '@/services/appUpdates';
 import { loadCloudAppSettings, saveCloudAppSettings } from '@/services/cloudSettings';
 import { EmergencySetupModal } from '@/components/EmergencySetupModal';
 import { stopBackgroundLocationUpdates } from '@/services/backgroundLocation';
@@ -265,6 +265,23 @@ export default function SettingsScreen() {
     void getKeepScreenOnEnabled().then((value) => { if (active) setKeepScreenOn(value); }).catch(() => undefined);
     void isBatteryUnrestricted().then((value) => { if (active) setBatteryUnrestricted(value); }).catch(() => undefined);
     void getPushRegistrationStatus().then((status) => { if (active) setPushStatus(status); }).catch(() => undefined);
+    // Quietly refresh the UP TO DATE / UPDATE badge from seeded DB builds on open.
+    void checkForAppUpdates()
+      .then((res) => {
+        if (!active) return;
+        if (res.status === 'update_available') {
+          setUpdateBadge('available');
+          setUpdateNote(`New build v${res.release.version_name} · build ${res.release.version_code}`);
+        } else if (res.status === 'up_to_date') {
+          setUpdateBadge('up_to_date');
+          setUpdateNote(
+            res.installedBuild > 0
+              ? `Up to date · v${res.installedVersion} · build ${res.installedBuild}`
+              : `Up to date · v${res.installedVersion}`,
+          );
+        }
+      })
+      .catch(() => undefined);
     return () => { active = false; };
   }, []));
 
@@ -378,17 +395,17 @@ export default function SettingsScreen() {
     if (updateBusy) return;
     tapHaptic();
     setUpdateBusy(true);
-    setUpdateNote('Checking…');
+    setUpdateNote('Checking for new build…');
     try {
       const res = await checkForAppUpdates();
-      if (res.apkUpdate) {
-        const apk = res.apkUpdate;
+      if (res.status === 'update_available') {
+        const apk = res.release;
         setUpdateBadge('available');
-        setUpdateNote(`New build v${apk.version_name} (build ${apk.version_code}) available`);
+        setUpdateNote(`New build v${apk.version_name} · build ${apk.version_code}`);
         successHaptic();
         Alert.alert(
           `Update available · v${apk.version_name}`,
-          `${apk.release_notes ? `${apk.release_notes}\n\n` : ''}Downloads the new APK and installs right over NearUs — keeping all your data, login, and settings intact.`,
+          `Installed: v${res.installedVersion} (build ${res.installedBuild})\nNew build: v${apk.version_name} (build ${apk.version_code})\n\n${apk.release_notes ? `${apk.release_notes}\n\n` : ''}Downloads the new APK and installs right over NearUs — keeping all your data, login, and settings intact.`,
           [
             { text: 'Later', style: 'cancel' },
             {
@@ -399,61 +416,29 @@ export default function SettingsScreen() {
         );
         return;
       }
-      if (res.otaAvailable) {
-        setUpdateBadge('available');
-        setUpdateNote('Quick update available');
-        successHaptic();
-        Alert.alert(
-          'Update ready to install',
-          'A new NearUs update is ready. Download and restart now? All your settings and data stay intact.',
-          [
-            { text: 'Later', style: 'cancel' },
-            {
-              text: 'Download & restart',
-              onPress: () => {
-                setUpdateBusy(true);
-                setUpdateNote('Downloading update…');
-                void downloadAndReloadOta()
-                  .then((r) => {
-                    if (!r.reloaded && r.message) {
-                      setUpdateNote(r.message);
-                      Alert.alert('Update status', r.message);
-                    }
-                  })
-                  .catch((err) => {
-                    const msg = err instanceof Error ? err.message : 'Could not download update.';
-                    setUpdateNote(msg);
-                    Alert.alert('Update failed', msg);
-                  })
-                  .finally(() => setUpdateBusy(false));
-              },
-            },
-          ],
-        );
-        return;
-      }
-      if (!res.otaChecked && !res.apkChecked) {
-        const msg = res.error ?? 'Update checking is unavailable in Expo Go. Use your installed APK.';
+      if (res.status === 'unavailable') {
         setUpdateBadge(null);
-        setUpdateNote(msg);
-        Alert.alert('Update check unavailable', msg);
+        setUpdateNote(res.reason);
+        Alert.alert('Could not check for updates', res.reason);
         return;
       }
-      const info = getInstalledAppInfo();
-      const latestText = res.latestApkBuild
-        ? ` (latest published: v${res.latestApkVersion ?? info.version} · build ${res.latestApkBuild})`
-        : '';
+      const label = res.installedBuild > 0
+        ? `v${res.installedVersion} · build ${res.installedBuild}`
+        : `v${res.installedVersion}`;
       setUpdateBadge('up_to_date');
-      setUpdateNote(`Up to date · ${info.label}`);
+      setUpdateNote(`Up to date · ${label}`);
       successHaptic();
       Alert.alert(
-        'You’re up to date',
-        `NearUs ${info.label} is already the latest version${latestText}.`,
+        'Already up to date',
+        res.latestBuild
+          ? `You already have the latest build installed (${label}).`
+          : `No newer build is published yet. You are on ${label}.`,
       );
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Could not check for updates.';
+      setUpdateBadge(null);
       setUpdateNote(msg);
-      Alert.alert('Update check failed', msg);
+      Alert.alert('Could not check for updates', msg);
     } finally {
       setUpdateBusy(false);
     }
