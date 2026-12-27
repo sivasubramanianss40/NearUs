@@ -93,6 +93,7 @@ export default function ConnectScreen() {
   const [partnerId, setPartnerId] = useState<string | null>(null);
   const [partnerName, setPartnerName] = useState<string | null>(null);
   const [partnerAvatarUrl, setPartnerAvatarUrl] = useState<string | null>(null);
+  const [heroSize, setHeroSize] = useState({ w: 0, h: 0 });
   const [partnerTelemetry, setPartnerTelemetry] = useState('');
   const [partnerDistKm, setPartnerDistKm] = useState<number | null>(null);
   const [heartbeats, setHeartbeats] = useState<HeartbeatEvent[]>([]);
@@ -487,26 +488,52 @@ export default function ConnectScreen() {
         <View style={styles.stack}>
           {/* Partner Connection Hero Card */}
           {partnerName && pairing ? (
-            <View style={styles.heroCard}>
+            <View
+              style={styles.heroCard}
+              onLayout={(e) => {
+                const { width, height } = e.nativeEvent.layout;
+                const w = Math.ceil(width);
+                const h = Math.ceil(height);
+                setHeroSize((prev) => (Math.abs(prev.w - w) > 1 || Math.abs(prev.h - h) > 1 ? { w, h } : prev));
+              }}
+            >
               {partnerAvatarUrl ? (
                 <View style={StyleSheet.absoluteFill} pointerEvents="none">
                   <Image
                     source={{ uri: partnerAvatarUrl }}
+                    fadeDuration={0}
                     style={styles.heroBgImg}
                     resizeMode="cover"
-                    blurRadius={14}
+                    blurRadius={18}
                     onError={() => setPartnerAvatarUrl(null)}
                   />
-                  <Svg style={StyleSheet.absoluteFill} width="100%" height="100%">
-                    <Defs>
-                      <LinearGradient id="connectHeroScrim" x1="50%" y1="0%" x2="50%" y2="100%">
-                        <Stop offset="0%" stopColor="#09100F" stopOpacity="0.48" />
-                        <Stop offset="55%" stopColor="#09100F" stopOpacity="0.72" />
-                        <Stop offset="100%" stopColor="#09100F" stopOpacity="0.90" />
-                      </LinearGradient>
-                    </Defs>
-                    <Rect x="0" y="0" width="100%" height="100%" fill="url(#connectHeroScrim)" />
-                  </Svg>
+                  {heroSize.w > 0 && heroSize.h > 0 ? (
+                    <Svg
+                      key={`${heroSize.w}x${heroSize.h}`}
+                      style={StyleSheet.absoluteFill}
+                      width={heroSize.w}
+                      height={heroSize.h}
+                      viewBox={`0 0 ${heroSize.w} ${heroSize.h}`}
+                    >
+                      <Defs>
+                        <LinearGradient
+                          id="connectHeroScrim"
+                          x1="0"
+                          y1="0"
+                          x2="0"
+                          y2={heroSize.h}
+                          gradientUnits="userSpaceOnUse"
+                        >
+                          <Stop offset="0%" stopColor="#09100F" stopOpacity="0.46" />
+                          <Stop offset="52%" stopColor="#09100F" stopOpacity="0.72" />
+                          <Stop offset="100%" stopColor="#09100F" stopOpacity="0.94" />
+                        </LinearGradient>
+                      </Defs>
+                      <Rect x="0" y="0" width={heroSize.w} height={heroSize.h} fill="url(#connectHeroScrim)" />
+                    </Svg>
+                  ) : (
+                    <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(9, 16, 15, 0.72)' }]} />
+                  )}
                 </View>
               ) : null}
 
