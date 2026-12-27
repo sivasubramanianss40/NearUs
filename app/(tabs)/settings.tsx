@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
-import { KeyboardAvoidingView, Linking, Modal, Platform, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { KeyboardAvoidingView, Linking, Modal, Platform, Pressable, Share, StyleSheet, Switch, Text, View } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as SecureStore from 'expo-secure-store';
@@ -1299,7 +1299,7 @@ export default function SettingsScreen() {
             </View>
 
             <Text style={styles.modalBody}>
-              Enter the exact same secret passphrase on both phones. It derives a 256-bit key locally in hardware storage and is never sent to Supabase or LiveKit.
+              Enter the exact same secret passphrase on both phones. It stays in hardware storage and is never sent to Supabase or LiveKit — updating via Check for updates keeps it saved.
             </Text>
 
             <View style={styles.e2eeInputGroup}>
@@ -1328,6 +1328,20 @@ export default function SettingsScreen() {
                 placeholder="XXXX-XXXX-XXXX"
                 accessibilityLabel="Shared E2EE passphrase"
               />
+              {e2eePassphrase.trim().length >= 6 ? (
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={e2eeBusy}
+                  onPress={() => {
+                    tapHaptic();
+                    void Share.share({ message: e2eePassphrase.trim() }).catch(() => undefined);
+                  }}
+                  hitSlop={6}
+                  style={{ alignSelf: 'flex-end', paddingTop: 2 }}
+                >
+                  <Text style={styles.generateText}>Save / copy key backup</Text>
+                </Pressable>
+              ) : null}
             </View>
 
             <View style={styles.modalActions}>
