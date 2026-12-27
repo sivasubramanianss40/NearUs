@@ -72,11 +72,11 @@ const HERO_PHOTO_KEY = (uid: string) => `nearus.home.partner-photo.${uid}`;
 const HERO_ADJUST_KEY = (uid: string) => `nearus.home.partner-photo-adjust.${uid}`;
 const HERO_NAT_KEY = (uid: string) => `nearus.home.partner-photo-nat.${uid}`;
 
-// Native RGBA gradient masks matching #09100F (left, top, bottom fades).
-// Pure <Image> layers never disappear/flicker during Android fade transitions like <Svg><LinearGradient> can.
-const HERO_VEIL_LEFT = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAAABCAYAAABubagXAAAAdUlEQVR42q3DoQ4BAQAA0LNdYLY7s9lsgu3KxWuiJmoXr4maqImaqAmCcOWCIAiKIAiKIAiC4ie8j7i3vaDViX9+/fj25dOHd29evXj25NHK0oN7d27duHbl0oVzZxbmTp04dmRmauLQgX17do1s2zS0YVDHP3EKH1M32qaEAAAAAElFTkSuQmCC';
-const HERO_VEIL_TOP = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAgCAYAAADT5RIaAAAAKklEQVR42mPgFOCfwgAkWkBECYhIAREhIMIFRJiACBUQIQIiWEEEA90IADkYB/r7Fqf7AAAAAElFTkSuQmCC';
-const HERO_VEIL_BOTTOM = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAABACAYAAADbER1AAAAAUklEQVR42tXEEReDYAAAwM96UY3TOE7jOJ7GcZzGcZymYRiGw2E4bO9+RgcX4jQJ4XlFeilTrkKlKtVq9FarTr0GjZo0a9GqTbsOnfroq0s/3X/znBjfWJknHwAAAABJRU5ErkJggg==';
+// Static bundled RGBA gradient PNGs matching #09100F (left, top, bottom fades).
+// Decoded synchronously from bundle assets — zero SVG lag and zero Android fade flicker.
+const HERO_VEIL_LEFT = require('../../assets/hero-veil-left.png');
+const HERO_VEIL_TOP = require('../../assets/hero-veil-top.png');
+const HERO_VEIL_BOTTOM = require('../../assets/hero-veil-bottom.png');
 
 const QUICK_ORBS: {
   type: Exclude<HeartbeatType, 'custom'>;
@@ -1018,22 +1018,22 @@ export default function HomeScreen() {
                   }
                 }}
               />
-              {/* Pure native Image gradients: silky-smooth & 100% immune to Android SVG fade flicker */}
+              {/* Bundled native PNG gradients: synchronous decode, 100% immune to Android SVG/fade flicker */}
               <View pointerEvents="none" style={StyleSheet.absoluteFill}>
                 <Image
-                  source={{ uri: HERO_VEIL_LEFT }}
+                  source={HERO_VEIL_LEFT}
                   style={StyleSheet.absoluteFillObject}
                   resizeMode="stretch"
                   fadeDuration={0}
                 />
                 <Image
-                  source={{ uri: HERO_VEIL_TOP }}
+                  source={HERO_VEIL_TOP}
                   style={StyleSheet.absoluteFillObject}
                   resizeMode="stretch"
                   fadeDuration={0}
                 />
                 <Image
-                  source={{ uri: HERO_VEIL_BOTTOM }}
+                  source={HERO_VEIL_BOTTOM}
                   style={StyleSheet.absoluteFillObject}
                   resizeMode="stretch"
                   fadeDuration={0}
