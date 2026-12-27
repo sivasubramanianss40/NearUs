@@ -21,6 +21,7 @@ import {
   type LiveKitTokenPayload,
 } from '@/services/calls';
 import { ensureLiveKitGlobals, isLiveKitAvailable, startCallAudioSession, stopCallAudioSession } from '@/services/livekit';
+import { getCoupleE2EEKey } from '@/services/e2ee';
 import type { LiveKitCallView as LiveKitCallViewType, LiveKitConnectionStatus } from '@/components/LiveKitCallView';
 import { getAvatarUrl } from '@/services/profile';
 import { readCachedAccount, resolveConnectedUser } from '@/services/sessionCache';
@@ -51,6 +52,7 @@ export default function CallScreen() {
   const [mediaState, setMediaState] = useState<'idle' | 'ready' | 'pending'>('idle');
   const [mediaDetail, setMediaDetail] = useState<string | null>(null);
   const [livekitSession, setLivekitSession] = useState<LiveKitTokenPayload | null>(null);
+  const [e2eeKey, setE2eeKey] = useState<string | null>(null);
   const [permDenied, setPermDenied] = useState<'mic' | 'camera' | null>(null);
   const [micGranted, setMicGranted] = useState(false);
   const [camGranted, setCamGranted] = useState(false);
@@ -79,6 +81,7 @@ export default function CallScreen() {
     permsRequestedRef.current = false;
     timeoutFiredRef.current = false;
     setLivekitSession(null);
+    setE2eeKey(null);
     setElapsedSec(0);
     setMediaState('idle');
     setMediaDetail(null);
@@ -254,8 +257,9 @@ export default function CallScreen() {
           prefetchedTokenRef.current?.callId === activeCallId
             ? prefetchedTokenRef.current.payload
             : null;
-        const [payload] = await Promise.all([
+        const [payload, coupleKey] = await Promise.all([
           prefetched ? Promise.resolve(prefetched) : requestLiveKitToken(activeCoupleId, activeCallId),
+          getCoupleE2EEKey(activeCoupleId).catch(() => null),
           // Give Android ~100ms to cleanly release the ringing CameraView preview before WebRTC opens it.
           isVideoCall ? new Promise<void>((resolve) => setTimeout(resolve, 100)) : Promise.resolve(),
         ]);
@@ -264,6 +268,7 @@ export default function CallScreen() {
         if (nativeReady) {
           await startCallAudioSession(isVideoCall);
           if (mountedRef.current) {
+            setE2eeKey(coupleKey?.keyB64 ?? null);
             setLivekitSession(payload);
             setMediaState('ready');
             setMediaDetail(null);
@@ -463,6 +468,7 @@ export default function CallScreen() {
         <LiveKitViewComponent
           serverUrl={livekitSession.url}
           token={livekitSession.token}
+          e2eeKey={e2eeKey}
           isVideo={isVideo}
           audioAllowed={Boolean(micPerm?.granted || micGranted)}
           videoAllowed={Boolean(cameraPerm?.granted || camGranted)}

@@ -1,4 +1,6 @@
 import { supabase } from '@/services/supabase';
+import { encryptForCouple, decryptForCouple, isEncryptedPayload } from '@/services/e2ee';
+import { readCachedAccount } from '@/services/sessionCache';
 
 export type Pairing = {
   id: string;
@@ -75,10 +77,29 @@ export async function endPairing() {
   if (error) throw error;
 }
 
-export async function sendHeartbeat(eventKind: HeartbeatType, message?: string) {
+export async function sendHeartbeat(
+  eventKind: HeartbeatType,
+  message?: string,
+  options?: { skipEncrypt?: boolean },
+) {
   if (!supabase) throw new Error('Supabase is not configured.');
+  let wireMessage = message;
+  if (
+    eventKind === 'custom' &&
+    !options?.skipEncrypt &&
+    typeof message === 'string' &&
+    message.trim().length > 0 &&
+    !isEncryptedPayload(message)
+  ) {
+    const cached = await readCachedAccount().catch(() => null);
+    const encrypted = await encryptForCouple(cached?.pairing?.id, message.trim());
+    if (isEncryptedPayload(encrypted) && encrypted.length > 240) {
+      throw new Error('With E2EE enabled, keep custom notes under 120 characters.');
+    }
+    wireMessage = encrypted;
+  }
   const { data, error } = await supabase.functions.invoke('dispatch-notification', {
-    body: { kind: 'heartbeat', event_type: eventKind, ...(message === undefined ? {} : { message }) },
+    body: { kind: 'heartbeat', event_type: eventKind, ...(wireMessage === undefined ? {} : { message: wireMessage }) },
   });
   if (error) {
     let detail = '';
@@ -126,5 +147,12 @@ export async function loadRecentHeartbeats(coupleId: string) {
     .order('created_at', { ascending: false })
     .limit(10);
   if (error) throw error;
-  return (data ?? []) as HeartbeatEvent[];
+  const rows = (data ?? []) as HeartbeatEvent[];
+  return Promise.all(
+    rows.map(async (row) =>
+      row.message && isEncryptedPayload(row.message)
+        ? { ...row, message: await decryptForCouple(coupleId, row.message) }
+        : row,
+    ),
+  );
 }

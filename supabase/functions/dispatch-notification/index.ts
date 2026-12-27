@@ -145,7 +145,12 @@ Deno.serve(async (request) => {
 
     if (event.event_type === 'custom') {
       title = `Note from ${senderName}`;
-      message = event.message ? `“${event.message}”` : 'Sent you a private note.';
+      const isEncrypted = typeof event.message === 'string' && event.message.startsWith('e2ee:v1:');
+      message = isEncrypted
+        ? 'Sent you an encrypted private note.'
+        : event.message
+          ? `“${event.message}”`
+          : 'Sent you a private note.';
       channelId = 'moments';
       sound = 'nearus_moment.wav';
       categoryId = 'moment';

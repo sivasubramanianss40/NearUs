@@ -1,6 +1,7 @@
 import * as Crypto from 'expo-crypto';
 import { supabase } from '@/services/supabase';
 import { sendHeartbeat } from '@/services/pairing';
+import { decryptForCouple, encryptForCouple, getCoupleE2EEKey, isEncryptedPayload } from '@/services/e2ee';
 import { resolveImageMeta, uploadImageToBucket, type UploadImageAsset } from '@/utils/imageUpload';
 import { getCachedSignedUrl, invalidateSignedUrl, setCachedSignedUrl } from '@/utils/signedUrlCache';
 
@@ -23,7 +24,14 @@ export async function loadMemories(coupleId: string) {
     .eq('couple_id', coupleId)
     .order('created_at', { ascending: false });
   if (error) throw error;
-  return (data ?? []) as Memory[];
+  const rows = (data ?? []) as Memory[];
+  return Promise.all(
+    rows.map(async (row) =>
+      row.caption && isEncryptedPayload(row.caption)
+        ? { ...row, caption: await decryptForCouple(coupleId, row.caption) }
+        : row,
+    ),
+  );
 }
 
 export async function saveMemory(
@@ -40,14 +48,16 @@ export async function saveMemory(
     path = `${coupleId}/${userId}/${Crypto.randomUUID()}.${extension}`;
     await uploadImageToBucket('memories', path, asset, MAX_IMAGE_BYTES, '10 MB');
   }
-  const { error } = await supabase.rpc('create_memory', { caption_text: caption.trim(), object_path: path, for_date: date });
+  const cleanCaption = caption.trim();
+  const hasE2EE = Boolean(await getCoupleE2EEKey(coupleId));
+  const storedCaption = cleanCaption ? await encryptForCouple(coupleId, cleanCaption) : '';
+  const { error } = await supabase.rpc('create_memory', { caption_text: storedCaption, object_path: path, for_date: date });
   if (error) {
     if (path) await supabase.storage.from('memories').remove([path]).catch(() => undefined);
     throw error;
   }
 
   // Notify partner immediately so they get a push and can tap straight into Memories.
-  const cleanCaption = caption.trim();
   const shortCaption = cleanCaption.length > 90 ? `${cleanCaption.slice(0, 87)}…` : cleanCaption;
   const friendlyDate = date
     ? (() => {
@@ -58,7 +68,14 @@ export async function saveMemory(
     : null;
 
   let notifyText: string;
-  if (!asset && friendlyDate) {
+  if (hasE2EE) {
+    // Keep push notification preview zero-knowledge when E2EE is active.
+    notifyText = !asset && friendlyDate
+      ? `Special date added (${friendlyDate}) — tap to view in Memories.`
+      : asset
+        ? 'New photo memory added — tap to view in Memories.'
+        : 'New memory added — tap to view in Memories.';
+  } else if (!asset && friendlyDate) {
     notifyText = shortCaption
       ? `Special date added: “${shortCaption}” (${friendlyDate}) — tap to view in Memories.`
       : `Special date added (${friendlyDate}) — tap to view in Memories.`;
@@ -72,7 +89,7 @@ export async function saveMemory(
       : 'New memory added — tap to view in Memories.';
   }
 
-  await sendHeartbeat('custom', notifyText.slice(0, 235)).catch(() => undefined);
+  await sendHeartbeat('custom', notifyText.slice(0, 235), { skipEncrypt: hasE2EE }).catch(() => undefined);
 }
 
 export async function updateMemory(memory: Memory, caption: string, date: string | null) {
@@ -81,9 +98,17 @@ export async function updateMemory(memory: Memory, caption: string, date: string
   if (!cleanCaption && !memory.media_path) {
     throw new Error('Add a caption if this memory has no photo.');
   }
+  const { data: row } = await supabase
+    .from('memories')
+    .select('couple_id')
+    .eq('id', memory.id)
+    .maybeSingle();
+  const storedCaption = cleanCaption && row?.couple_id
+    ? await encryptForCouple(row.couple_id as string, cleanCaption)
+    : cleanCaption;
   const { error } = await supabase
     .from('memories')
-    .update({ caption: cleanCaption, memory_date: date })
+    .update({ caption: storedCaption, memory_date: date })
     .eq('id', memory.id)
     .eq('uploaded_by', memory.uploaded_by);
   if (error) throw error;

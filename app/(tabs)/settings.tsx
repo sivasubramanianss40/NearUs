@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
-import { Platform, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as SecureStore from 'expo-secure-store';
@@ -38,6 +38,13 @@ import {
 import { successHaptic, tapHaptic } from '@/services/haptics';
 import { findNextPriority, isValidPhoneNumber, isValidTime24h } from '@/utils/format';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import {
+  clearCoupleE2EEKey,
+  generateCouplePassphrase,
+  getCoupleE2EEKey,
+  setCoupleE2EEPassphrase,
+} from '@/services/e2ee';
+import { loadPairing } from '@/services/pairing';
 import { clearCachedAccount, readCachedAccount, resolveConnectedUser } from '@/services/sessionCache';
 
 const SETTINGS_CACHE_KEY = (uid: string) => `nearus.cache.settings.${uid}`;
@@ -83,6 +90,7 @@ export default function SettingsScreen() {
   const insets = useSafeAreaInsets();
   const [userId, setUserId] = useState<string | null>(null);
   const [userEmail, setUserEmail] = useState<string | null>(null);
+  const [coupleId, setCoupleId] = useState<string | null>(null);
   const [currentDeviceId, setCurrentDeviceId] = useState<string | null>(null);
   const [preferences, setPreferences] = useState(defaults);
   const preferencesRef = useRef(defaults);
@@ -97,6 +105,10 @@ export default function SettingsScreen() {
   const [showSecurityLog, setShowSecurityLog] = useState(false);
   const [showPairingHistory, setShowPairingHistory] = useState(false);
   const [showSosGuide, setShowSosGuide] = useState(false);
+  const [e2eeActive, setE2eeActive] = useState(false);
+  const [showE2EEModal, setShowE2EEModal] = useState(false);
+  const [e2eePassphrase, setE2EEPassphrase] = useState('');
+  const [e2eeBusy, setE2EEBusy] = useState(false);
   const [pushStatus, setPushStatus] = useState<PushStatus | null>(null);
   const [pushBusy, setPushBusy] = useState(false);
   const [quickBarOn, setQuickBarOn] = useState(false);
@@ -120,6 +132,12 @@ export default function SettingsScreen() {
       if (!active || !cached) return;
       setUserId(cached.userId);
       setUserEmail(cached.email);
+      if (cached.pairing?.id) {
+        setCoupleId(cached.pairing.id);
+        void getCoupleE2EEKey(cached.pairing.id)
+          .then((k) => { if (active) setE2eeActive(Boolean(k)); })
+          .catch(() => undefined);
+      }
       try {
         const raw = await AsyncStorage.getItem(SETTINGS_CACHE_KEY(cached.userId));
         if (raw && active) {
@@ -149,14 +167,20 @@ export default function SettingsScreen() {
       setUserEmail(user.email ?? null);
       setCurrentDeviceId(localSessionId);
 
-      const [prefResult, contactResult, deviceResult, logRows, historyRows, loadedLivePrefs] = await Promise.all([
+      const [prefResult, contactResult, deviceResult, logRows, historyRows, loadedLivePrefs, pairRes] = await Promise.all([
         supabase.from('notification_preferences').select('heartbeat_enabled,emergency_enabled,quiet_hours_enabled,quiet_hours_start,quiet_hours_end,timezone').eq('user_id', user.id).maybeSingle(),
         supabase.from('emergency_contacts').select('id,contact_name,contact_phone,priority').eq('user_id', user.id).order('priority'),
         supabase.from('device_sessions').select('id,device_label,last_seen_at,revoked_at').eq('user_id', user.id).order('last_seen_at', { ascending: false }),
         loadSecurityEvents(12).catch(() => [] as SecurityEvent[]),
         loadPairingHistory().catch(() => [] as PairingHistoryRow[]),
         loadMyLiveCheckinPreferences(user.id).catch(() => defaultLiveCheckinPreferences),
+        loadPairing(user.id).catch(() => null),
       ]);
+      if (pairRes?.pairing?.id) {
+        setCoupleId(pairRes.pairing.id);
+        const existingKey = await getCoupleE2EEKey(pairRes.pairing.id).catch(() => null);
+        setE2eeActive(Boolean(existingKey));
+      }
       if (prefResult.error) throw prefResult.error;
       if (contactResult.error) throw contactResult.error;
       if (deviceResult.error) throw deviceResult.error;
@@ -373,6 +397,68 @@ export default function SettingsScreen() {
       setDevices((current) => current.map((row) => row.id === device.id ? { ...row, revoked_at: new Date().toISOString() } : row));
       void logSecurityEvent('device_revoked', { label: device.device_label });
     }
+  }
+
+  function openE2EEModal() {
+    tapHaptic();
+    if (!coupleId) {
+      Alert.alert('Pair first', 'Connect with your partner before setting up End-to-End Encryption.');
+      return;
+    }
+    setE2EEPassphrase('');
+    setShowE2EEModal(true);
+  }
+
+  async function saveE2EEKey() {
+    if (!coupleId || e2eeBusy) return;
+    const clean = e2eePassphrase.trim();
+    if (clean.length < 6) {
+      Alert.alert('Passphrase too short', 'Use at least 6 characters so your shared key stays strong.');
+      return;
+    }
+    tapHaptic();
+    setE2EEBusy(true);
+    try {
+      await setCoupleE2EEPassphrase(coupleId, clean);
+      setE2eeActive(true);
+      setE2EEPassphrase('');
+      setShowE2EEModal(false);
+      successHaptic();
+      Alert.alert(
+        'End-to-End Encryption active',
+        'Your key is stored only in this phone’s secure hardware keystore. Enter the exact same passphrase on your partner’s phone so notes, captions, and LiveKit calls match.',
+      );
+    } catch (error) {
+      Alert.alert('Could not save E2EE key', error instanceof Error ? error.message : 'Please try again.');
+    } finally {
+      setE2EEBusy(false);
+    }
+  }
+
+  function confirmClearE2EEKey() {
+    if (!coupleId || e2eeBusy) return;
+    Alert.alert(
+      'Remove E2EE key from this device?',
+      'New notes, captions, and calls will not be encrypted from this phone. Previously encrypted messages stay locked until you enter the same passphrase again.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Remove key',
+          style: 'destructive',
+          onPress: async () => {
+            setE2EEBusy(true);
+            try {
+              await clearCoupleE2EEKey(coupleId);
+              setE2eeActive(false);
+              setE2EEPassphrase('');
+              setShowE2EEModal(false);
+            } finally {
+              setE2EEBusy(false);
+            }
+          },
+        },
+      ],
+    );
   }
 
   function confirmDeleteAccount() {
@@ -848,6 +934,33 @@ export default function SettingsScreen() {
 
                 <Pressable
                   accessibilityRole="button"
+                  onPress={openE2EEModal}
+                  style={styles.navRow}
+                >
+                  <View style={[styles.iconBox, e2eeActive && styles.iconBoxTeal]}>
+                    <Ionicons
+                      name={e2eeActive ? 'lock-closed' : 'lock-open-outline'}
+                      size={16}
+                      color={e2eeActive ? colors.accent : colors.textSubtle}
+                    />
+                  </View>
+                  <View style={styles.flex}>
+                    <Text style={styles.rowTitle}>End-to-End Encryption</Text>
+                    <Text style={styles.rowSub}>
+                      {e2eeActive
+                        ? 'Active · notes, captions & HD calls encrypted'
+                        : 'Off · tap to set a shared pair key'}
+                    </Text>
+                  </View>
+                  <StatusPill
+                    label={e2eeActive ? 'ON' : 'OFF'}
+                    tone={e2eeActive ? 'accent' : 'neutral'}
+                  />
+                  <Ionicons name="chevron-forward" size={16} color={colors.textSubtle} />
+                </Pressable>
+
+                <Pressable
+                  accessibilityRole="button"
                   disabled={busy}
                   onPress={confirmDeleteAccount}
                   style={[styles.navRow, styles.noBorder]}
@@ -867,6 +980,115 @@ export default function SettingsScreen() {
         )}
       </ModernRefreshScroll>
       <EmergencySetupModal visible={showSosGuide} onClose={() => setShowSosGuide(false)} />
+
+      <Modal
+        visible={showE2EEModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => { if (!e2eeBusy) setShowE2EEModal(false); }}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.modalBackdrop}
+        >
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => { if (!e2eeBusy) setShowE2EEModal(false); }}
+          />
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <View style={[styles.iconBox, e2eeActive && styles.iconBoxTeal]}>
+                <Ionicons
+                  name={e2eeActive ? 'lock-closed' : 'lock-open-outline'}
+                  size={17}
+                  color={e2eeActive ? colors.accent : colors.textMuted}
+                />
+              </View>
+              <View style={styles.flex}>
+                <Text style={styles.modalTitle}>End-to-End Encryption</Text>
+                <Text style={styles.modalSub}>
+                  {e2eeActive ? 'Active on this device' : 'Stored only on your two phones'}
+                </Text>
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Close encryption setup"
+                disabled={e2eeBusy}
+                onPress={() => setShowE2EEModal(false)}
+                style={styles.modalCloseBtn}
+              >
+                <Ionicons name="close" size={18} color={colors.textMuted} />
+              </Pressable>
+            </View>
+
+            <Text style={styles.modalBody}>
+              Enter the exact same secret passphrase on both phones. It derives a 256-bit key locally in hardware storage and is never sent to Supabase or LiveKit.
+            </Text>
+
+            <FocusInput
+              value={e2eePassphrase}
+              onChangeText={setE2EEPassphrase}
+              icon="key-outline"
+              autoCapitalize="characters"
+              autoCorrect={false}
+              maxLength={64}
+              placeholder="e.g. XXXX-XXXX-XXXX"
+              accessibilityLabel="Shared E2EE passphrase"
+            />
+
+            <Pressable
+              accessibilityRole="button"
+              disabled={e2eeBusy}
+              onPress={() => {
+                tapHaptic();
+                setE2EEPassphrase(generateCouplePassphrase());
+              }}
+              style={styles.generateRow}
+            >
+              <Ionicons name="sparkles-outline" size={15} color={colors.accent} />
+              <Text style={styles.generateText}>Generate random key</Text>
+            </Pressable>
+
+            <View style={styles.formActions}>
+              <ScalePressable
+                accessibilityRole="button"
+                disabled={e2eeBusy}
+                onPress={() => setShowE2EEModal(false)}
+                containerStyle={styles.flex}
+                style={styles.cancelBtn}
+              >
+                <Text style={styles.cancelBtnText}>Cancel</Text>
+              </ScalePressable>
+              <ScalePressable
+                accessibilityRole="button"
+                disabled={e2eeBusy}
+                onPress={() => void saveE2EEKey()}
+                containerStyle={styles.flex}
+                style={styles.primaryBtn}
+              >
+                <Text style={styles.primaryBtnText}>
+                  {e2eeBusy ? 'Deriving…' : e2eeActive ? 'Update key' : 'Enable E2EE'}
+                </Text>
+              </ScalePressable>
+            </View>
+
+            {e2eeActive ? (
+              <Pressable
+                accessibilityRole="button"
+                disabled={e2eeBusy}
+                onPress={confirmClearE2EEKey}
+                style={styles.removeKeyBtn}
+              >
+                <Text style={styles.removeKeyText}>Remove key from this device</Text>
+              </Pressable>
+            ) : null}
+
+            <Text style={styles.modalFootnote}>
+              Protects custom notes, memory captions, and LiveKit voice/video frames. Photos, GPS, and push metadata remain protected by TLS and row-level security.
+            </Text>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
     </View>
   );
 }
@@ -1147,4 +1369,88 @@ const styles = StyleSheet.create({
   historyRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   miniTitle: { fontFamily: fontFamily.medium, color: colors.text, fontSize: 13, fontWeight: '500' },
   miniMeta: { fontFamily: fontFamily.regular, color: colors.textSubtle, fontSize: 11.5 },
+
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(4, 8, 8, 0.78)',
+    justifyContent: 'center',
+    paddingHorizontal: 20,
+  },
+  modalCard: {
+    backgroundColor: colors.surface,
+    borderRadius: 24,
+    borderWidth: 1,
+    borderColor: colors.border,
+    padding: 20,
+    gap: 14,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  modalTitle: {
+    fontFamily: fontFamily.bold,
+    color: colors.text,
+    fontSize: 17,
+    fontWeight: '700',
+    letterSpacing: -0.2,
+  },
+  modalSub: {
+    fontFamily: fontFamily.regular,
+    color: colors.textSubtle,
+    fontSize: 12,
+    marginTop: 1,
+  },
+  modalCloseBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: 'rgba(255, 255, 255, 0.05)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalBody: {
+    fontFamily: fontFamily.regular,
+    color: colors.textMuted,
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  generateRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: colors.accentSoft,
+    borderWidth: 1,
+    borderColor: 'rgba(45, 212, 191, 0.24)',
+    overflow: 'hidden',
+  },
+  generateText: {
+    fontFamily: fontFamily.medium,
+    color: colors.accent,
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  removeKeyBtn: {
+    alignSelf: 'center',
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+  },
+  removeKeyText: {
+    fontFamily: fontFamily.medium,
+    color: colors.dangerText,
+    fontSize: 12.5,
+    fontWeight: '600',
+  },
+  modalFootnote: {
+    fontFamily: fontFamily.regular,
+    color: colors.textSubtle,
+    fontSize: 11.5,
+    lineHeight: 16,
+    textAlign: 'center',
+  },
 });

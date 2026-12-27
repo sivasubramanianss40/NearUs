@@ -8,10 +8,11 @@ import {
   isTrackReference,
   useConnectionState,
   useLocalParticipant,
+  useRNE2EEManager,
   useRemoteParticipants,
   useTracks,
 } from '@livekit/react-native';
-import { ConnectionState, MediaDeviceFailure, Track, VideoPresets } from 'livekit-client';
+import { ConnectionState, MediaDeviceFailure, Track, VideoPresets, type RoomOptions } from 'livekit-client';
 import { applyCallAudioOutput } from '@/services/livekit';
 import { tapHaptic } from '@/services/haptics';
 import { Alert } from '@/services/alert';
@@ -23,6 +24,7 @@ export type LiveKitConnectionStatus = 'connecting' | 'connected' | 'reconnecting
 type LiveKitCallViewProps = {
   serverUrl: string;
   token: string;
+  e2eeKey?: string | null;
   isVideo: boolean;
   audioAllowed: boolean;
   videoAllowed: boolean;
@@ -38,9 +40,62 @@ type LiveKitCallViewProps = {
   onRoomDisconnected: () => void;
 };
 
-export function LiveKitCallView({
+const BASE_ROOM_OPTIONS: RoomOptions = {
+  adaptiveStream: true,
+  dynacast: true,
+  videoCaptureDefaults: {
+    resolution: VideoPresets.h720.resolution,
+  },
+  publishDefaults: {
+    videoSimulcastLayers: [VideoPresets.h360, VideoPresets.h540],
+  },
+};
+
+export function LiveKitCallView(props: LiveKitCallViewProps) {
+  if (props.e2eeKey) {
+    return <EncryptedLiveKitRoom {...props} e2eeKey={props.e2eeKey} />;
+  }
+  return <LiveKitRoomShell {...props} connect roomOptions={BASE_ROOM_OPTIONS} e2eeActive={false} />;
+}
+
+/**
+ * Mounted only when the couple has enabled E2EE so `useRNE2EEManager` obeys Rules of Hooks
+ * and ensures the native WebRTC AES-GCM key is loaded before connecting to LiveKit.
+ */
+function EncryptedLiveKitRoom(props: LiveKitCallViewProps & { e2eeKey: string }) {
+  const { keyProvider, e2eeManager } = useRNE2EEManager({ sharedKey: props.e2eeKey });
+  const [keyReady, setKeyReady] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    setKeyReady(false);
+    void keyProvider
+      .setSharedKey(props.e2eeKey)
+      .then(() => {
+        if (active) setKeyReady(true);
+      })
+      .catch(() => {
+        if (active) setKeyReady(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [keyProvider, props.e2eeKey]);
+
+  const roomOptions: RoomOptions = {
+    ...BASE_ROOM_OPTIONS,
+    encryption: { e2eeManager },
+  };
+
+  return <LiveKitRoomShell {...props} connect={keyReady} roomOptions={roomOptions} e2eeActive />;
+}
+
+function LiveKitRoomShell({
   serverUrl,
   token,
+  connect,
+  roomOptions,
+  e2eeActive,
   isVideo,
   audioAllowed,
   videoAllowed,
@@ -54,7 +109,11 @@ export function LiveKitCallView({
   onFlipCamera,
   onConnectionStatus,
   onRoomDisconnected,
-}: LiveKitCallViewProps) {
+}: LiveKitCallViewProps & {
+  connect: boolean;
+  roomOptions: RoomOptions;
+  e2eeActive: boolean;
+}) {
   const [roomError, setRoomError] = useState<string | null>(null);
   const initialVideo = isVideo && videoAllowed && cameraOn;
   const initialAudio = audioAllowed && !micMuted;
@@ -63,7 +122,7 @@ export function LiveKitCallView({
     <LiveKitRoom
       serverUrl={serverUrl}
       token={token}
-      connect
+      connect={connect}
       audio={
         initialAudio
           ? {
@@ -81,16 +140,7 @@ export function LiveKitCallView({
             }
           : false
       }
-      options={{
-        adaptiveStream: true,
-        dynacast: true,
-        videoCaptureDefaults: {
-          resolution: VideoPresets.h720.resolution,
-        },
-        publishDefaults: {
-          videoSimulcastLayers: [VideoPresets.h360, VideoPresets.h540],
-        },
-      }}
+      options={roomOptions}
       onConnected={() => {
         setRoomError(null);
         onConnectionStatus('connected');
@@ -112,6 +162,7 @@ export function LiveKitCallView({
     >
       <LiveKitCallStage
         isVideo={isVideo}
+        e2eeActive={e2eeActive}
         audioAllowed={audioAllowed}
         videoAllowed={videoAllowed}
         micMuted={micMuted}
@@ -129,12 +180,14 @@ export function LiveKitCallView({
   );
 }
 
-type StageProps = Omit<LiveKitCallViewProps, 'serverUrl' | 'token' | 'onRoomDisconnected'> & {
+type StageProps = Omit<LiveKitCallViewProps, 'serverUrl' | 'token' | 'e2eeKey' | 'onRoomDisconnected'> & {
   roomError: string | null;
+  e2eeActive: boolean;
 };
 
 function LiveKitCallStage({
   isVideo,
+  e2eeActive,
   audioAllowed,
   videoAllowed,
   micMuted,
@@ -280,18 +333,21 @@ function LiveKitCallStage({
                 !roomError && connectionState === ConnectionState.Reconnecting && styles.hdDotWarn,
               ]}
             />
+            {e2eeActive && !roomError ? (
+              <Ionicons name="lock-closed" size={11} color={colors.accent} />
+            ) : null}
             <Text style={styles.hdPillText}>
               {roomError
                 ? 'HD connection issue · tap for info'
                 : connectionState === ConnectionState.Connected
                   ? partnerJoined
                     ? isVideo
-                      ? 'HD video · partner camera off'
-                      : 'HD voice connected'
-                    : 'HD room ready'
+                      ? (e2eeActive ? 'HD video · E2EE · camera off' : 'HD video · partner camera off')
+                      : (e2eeActive ? 'HD voice · E2EE' : 'HD voice connected')
+                    : (e2eeActive ? 'HD room ready · E2EE' : 'HD room ready')
                   : connectionState === ConnectionState.Reconnecting
                     ? 'Reconnecting…'
-                    : 'Connecting HD…'}
+                    : (e2eeActive ? 'Connecting E2EE…' : 'Connecting HD…')}
             </Text>
           </Pressable>
         </View>
@@ -303,7 +359,12 @@ function LiveKitCallStage({
           <Text style={styles.remoteName} numberOfLines={1}>
             {partnerName}
           </Text>
-          <Text style={styles.remoteTimer}>{statusLine}</Text>
+          <View style={styles.remoteMetaRow}>
+            {e2eeActive ? <Ionicons name="lock-closed" size={11} color={colors.accent} /> : null}
+            <Text style={styles.remoteTimer}>
+              {e2eeActive ? `${statusLine} · E2EE` : statusLine}
+            </Text>
+          </View>
         </View>
       ) : null}
 
@@ -447,6 +508,11 @@ const styles = StyleSheet.create({
     fontSize: 20,
     fontWeight: '700',
     letterSpacing: -0.3,
+  },
+  remoteMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
   },
   remoteTimer: {
     fontFamily: fontFamily.medium,
