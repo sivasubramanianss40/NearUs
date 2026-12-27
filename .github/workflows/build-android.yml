@@ -1,0 +1,86 @@
+name: Build Android APK (EAS Local)
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: 'EAS build profile'
+        required: true
+        default: 'preview'
+        type: choice
+        options:
+          - preview
+          - production
+
+jobs:
+  build-android:
+    name: Build Android (${{ inputs.profile }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Expo & EAS CLI
+        uses: expo/expo-github-action@v8
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Free unused runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /usr/local/share/boost
+          df -h
+
+      - name: Run local EAS Android build
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          EXT="apk"
+          if [ "${{ inputs.profile }}" = "production" ]; then
+            EXT="aab"
+          fi
+          OUT_FILE="nearus-${{ inputs.profile }}.${EXT}"
+          echo "OUT_FILE=${OUT_FILE}" >> "$GITHUB_ENV"
+          eas build \
+            --platform android \
+            --profile "${{ inputs.profile }}" \
+            --local \
+            --non-interactive \
+            --output "${OUT_FILE}"
+
+      - name: Print built Android versionCode
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          echo "### Build Summary" >> "$GITHUB_STEP_SUMMARY"
+          eas build:version:get --platform android --profile "${{ inputs.profile }}" --non-interactive | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload built artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nearus-android-${{ inputs.profile }}
+          path: ${{ env.OUT_FILE }}
+          retention-days: 30
+          if-no-files-found: error
