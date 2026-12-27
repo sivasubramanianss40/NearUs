@@ -2,8 +2,13 @@ import { useEffect, useState } from 'react';
 import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import { router, Stack, type ErrorBoundaryProps } from 'expo-router';
 import { answerCall, callHref, declineCall } from '@/services/calls';
-import { acknowledgeEmergency, startEmergency } from '@/services/emergency';
-import { dispatchEmergencyNotification, NOTIFICATION_ACTIONS, setupNotificationPresentation } from '@/services/notifications';
+import { acknowledgeEmergency, endEmergency, startEmergency } from '@/services/emergency';
+import {
+  dispatchEmergencyNotification,
+  dispatchSafetyReply,
+  NOTIFICATION_ACTIONS,
+  setupNotificationPresentation,
+} from '@/services/notifications';
 import {
   getPartnerFirstName,
   showQuickBarConfirmation,
@@ -113,6 +118,18 @@ async function handleNotificationResponse(response: Notifications.NotificationRe
     router.push(callHref(callId));
     return;
   }
+  if (actionId === NOTIFICATION_ACTIONS.safeYes && sessionId) {
+    await Promise.allSettled([
+      endEmergency(sessionId, 'resolved'),
+      dispatchSafetyReply(sessionId, true),
+    ]);
+    return;
+  }
+  if (actionId === NOTIFICATION_ACTIONS.safeNo && sessionId) {
+    await dispatchSafetyReply(sessionId, false).catch(() => undefined);
+    router.push('/emergency');
+    return;
+  }
   if (actionId === NOTIFICATION_ACTIONS.ackEmergency) {
     if (sessionId) await acknowledgeEmergency(sessionId).catch(() => undefined);
     router.push('/emergency');
@@ -145,7 +162,35 @@ async function handleNotificationResponse(response: Notifications.NotificationRe
     router.push('/(tabs)');
     return;
   }
-  if (kind === 'emergency') router.push('/emergency');
+  if (kind === 'safety_check' && sessionId) {
+    const sender = typeof data?.partner_name === 'string' && data.partner_name ? data.partner_name : 'Your partner';
+    Alert.alert(
+      'Are you safe?',
+      `${sender} wants to confirm if you are safe right now.`,
+      [
+        {
+          text: 'No, need help',
+          style: 'destructive',
+          onPress: () => {
+            void dispatchSafetyReply(sessionId, false).catch(() => undefined);
+            router.push('/emergency');
+          },
+        },
+        {
+          text: "Yes, I'm safe",
+          onPress: () => {
+            void Promise.allSettled([
+              endEmergency(sessionId, 'resolved'),
+              dispatchSafetyReply(sessionId, true),
+            ]);
+          },
+        },
+      ],
+      { cancelable: true },
+    );
+    return;
+  }
+  if (kind === 'emergency' || kind === 'safety_no') router.push('/emergency');
   else if (kind === 'call' && callId) router.push(callHref(callId));
   else if (kind === 'memory') router.push('/(tabs)/memories');
   else if (kind === 'heartbeat') {

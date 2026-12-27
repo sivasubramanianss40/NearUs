@@ -12,7 +12,7 @@ import {
   startEmergency,
   type EmergencySession,
 } from '@/services/emergency';
-import { dispatchEmergencyNotification } from '@/services/notifications';
+import { dispatchEmergencyNotification, dispatchSafetyCheck } from '@/services/notifications';
 import { isEmergencyDndBypassGranted } from '@/services/emergencyAlarm';
 import { EmergencySetupModal } from '@/components/EmergencySetupModal';
 import { loadPairing } from '@/services/pairing';
@@ -80,6 +80,7 @@ export default function EmergencyScreen() {
   const [dndGranted, setDndGranted] = useState<boolean | null>(null);
   const [showSosGuide, setShowSosGuide] = useState(false);
   const [pushStatus, setPushStatus] = useState<SosPushStatus | null>(null);
+  const [safetyCheckSending, setSafetyCheckSending] = useState(false);
   const [gpsStreaming, setGpsStreaming] = useState(false);
   const escalatedTimerRef = useRef<number | null>(null);
   const hydratedRef = useRef(false);
@@ -327,6 +328,36 @@ export default function EmergencyScreen() {
     ]);
   }
 
+  async function handleAskAreYouSafe(session: EmergencySession) {
+    if (safetyCheckSending) return;
+    tapHaptic();
+    setSafetyCheckSending(true);
+    try {
+      const res = await dispatchSafetyCheck(session.id);
+      if ((res?.sent ?? 0) > 0) {
+        successHaptic();
+        Alert.alert(
+          'Safety check sent',
+          `We asked ${partnerName}: “Are you safe?”. If they tap Yes, you’ll be notified they are safe now. If No, you’ll be alerted again immediately.`,
+        );
+      } else {
+        Alert.alert(
+          'Could not deliver safety check',
+          res?.suppressed === 'no_registered_devices'
+            ? `No active push device registered on ${partnerName}’s phone.`
+            : 'Please try calling them directly right now.',
+        );
+      }
+    } catch (error) {
+      Alert.alert(
+        'Could not send safety check',
+        error instanceof Error ? error.message : 'Please try calling them directly.',
+      );
+    } finally {
+      setSafetyCheckSending(false);
+    }
+  }
+
   async function acknowledge(session: EmergencySession) {
     if (busy) return;
     setBusy(true);
@@ -558,6 +589,18 @@ export default function EmergencyScreen() {
                     <Text style={styles.primaryBtnText}>I see this · acknowledge</Text>
                   </ScalePressable>
                 ) : null}
+                <ScalePressable
+                  accessibilityRole="button"
+                  disabled={safetyCheckSending}
+                  onPress={() => void handleAskAreYouSafe(incoming)}
+                  containerStyle={styles.fullWidth}
+                  style={styles.primaryBtn}
+                >
+                  <Ionicons name="shield-checkmark-outline" size={17} color={colors.accent} />
+                  <Text style={styles.primaryBtnText}>
+                    {safetyCheckSending ? 'Sending check…' : 'Are you safe?'}
+                  </Text>
+                </ScalePressable>
                 {partnerId ? (
                   <View style={styles.rowGap}>
                     <ScalePressable

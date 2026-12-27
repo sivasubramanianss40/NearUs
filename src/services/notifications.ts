@@ -25,6 +25,7 @@ export const NOTIFICATION_CATEGORIES = {
   moment: 'moment',
   call: 'call',
   checkin: 'checkin',
+  safetyCheck: 'safety_check',
   emergency: 'emergency',
   quickBar: 'quick_bar',
 } as const;
@@ -38,6 +39,8 @@ export const NOTIFICATION_ACTIONS = {
   declineCall: 'decline_call',
   allowCheckin: 'allow_checkin',
   declineCheckin: 'decline_checkin',
+  safeYes: 'safe_yes',
+  safeNo: 'safe_no',
   ackEmergency: 'ack_emergency',
   callPartner: 'call_partner',
   openSos: 'open_sos',
@@ -215,6 +218,18 @@ export async function setupNotificationPresentation(): Promise<void> {
       {
         identifier: NOTIFICATION_ACTIONS.declineCheckin,
         buttonTitle: 'Decline',
+        options: { opensAppToForeground: false, isDestructive: true },
+      },
+    ]),
+    Notifications.setNotificationCategoryAsync(NOTIFICATION_CATEGORIES.safetyCheck, [
+      {
+        identifier: NOTIFICATION_ACTIONS.safeYes,
+        buttonTitle: "Yes, I'm safe",
+        options: { opensAppToForeground: false },
+      },
+      {
+        identifier: NOTIFICATION_ACTIONS.safeNo,
+        buttonTitle: 'No, need help',
         options: { opensAppToForeground: false, isDestructive: true },
       },
     ]),
@@ -413,7 +428,18 @@ export async function dispatchCallNotification(callId: string) {
   return dispatchNotification('call', callId);
 }
 
-async function dispatchNotification(kind: 'emergency' | 'call', eventId: string) {
+export async function dispatchSafetyCheck(sessionId: string) {
+  return dispatchNotification('safety_check', sessionId);
+}
+
+export async function dispatchSafetyReply(sessionId: string, isSafe: boolean) {
+  return dispatchNotification(isSafe ? 'safety_yes' : 'safety_no', sessionId);
+}
+
+async function dispatchNotification(
+  kind: 'emergency' | 'call' | 'safety_check' | 'safety_yes' | 'safety_no',
+  eventId: string,
+) {
   if (!supabase) throw new Error('Supabase is not configured.');
   const { data, error } = await supabase.functions.invoke('dispatch-notification', {
     body: { kind, event_id: eventId },

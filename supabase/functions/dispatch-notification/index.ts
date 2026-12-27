@@ -46,9 +46,9 @@ Deno.serve(async (request) => {
 
   const trimmedMessage = typeof body.message === 'string' ? body.message.trim() : undefined;
   if (
-    !['heartbeat', 'emergency', 'call'].includes(body.kind ?? '')
+    !['heartbeat', 'emergency', 'call', 'safety_check', 'safety_yes', 'safety_no'].includes(body.kind ?? '')
     || (body.event_id !== undefined && !UUID_RE.test(body.event_id))
-    || ((body.kind === 'emergency' || body.kind === 'call') && !body.event_id)
+    || ((body.kind === 'emergency' || body.kind === 'call' || body.kind === 'safety_check' || body.kind === 'safety_yes' || body.kind === 'safety_no') && !body.event_id)
     || (body.kind === 'heartbeat' && !body.event_id && !HEARTBEAT_TYPES.has(body.event_type ?? ''))
     || (body.message !== undefined && (typeof body.message !== 'string' || body.message.length > 240))
     || (body.kind === 'heartbeat' && !body.event_id && body.event_type === 'custom' && !trimmedMessage)
@@ -216,6 +216,70 @@ Deno.serve(async (request) => {
     categoryId = isOneWay ? 'checkin' : 'call';
     interruptionLevel = isOneWay ? 'active' : 'time-sensitive';
     extraData = { call_id: call.id, call_type: call.call_type, partner_name: callerName };
+  } else if (body.kind === 'safety_check' || body.kind === 'safety_yes' || body.kind === 'safety_no') {
+    const [{ data: session, error: sessionErr }, { data: profile }] = await Promise.all([
+      admin
+        .from('emergency_sessions')
+        .select('id,activated_by,couple_id,status,activation_level')
+        .eq('id', sourceId)
+        .maybeSingle(),
+      profilePromise,
+    ]);
+    if (sessionErr) return respond({ error: `Emergency session lookup failed: ${sessionErr.message}` }, 500);
+    if (!session || !session.couple_id) {
+      return respond({ error: 'Emergency session not found' }, 404);
+    }
+    const { data: couple } = await admin
+      .from('couples')
+      .select('user_one,user_two,status')
+      .eq('id', session.couple_id)
+      .maybeSingle();
+    if (!couple || couple.status !== 'active' || ![couple.user_one, couple.user_two].includes(auth.user.id)) {
+      return respond({ error: 'Active pairing not found' }, 403);
+    }
+    const senderName = (profile?.display_name ?? 'Your partner').trim().split(' ')[0] || 'Your partner';
+    const partnerId = couple.user_one === auth.user.id ? couple.user_two : couple.user_one;
+
+    if (body.kind === 'safety_check') {
+      if (session.activated_by === auth.user.id) {
+        return respond({ error: 'Only the partner can send a safety check' }, 403);
+      }
+      if (session.status !== 'active') {
+        return respond({ error: 'Emergency session is already ended' }, 409);
+      }
+      recipient = session.activated_by;
+      title = `${senderName} is asking: Are you safe?`;
+      message = 'Tap Yes if you are safe now, or No to alert them again immediately.';
+      channelId = 'emergency';
+      sound = 'nearus_emergency.wav';
+      categoryId = 'safety_check';
+      interruptionLevel = 'critical';
+      extraData = { session_id: session.id, partner_name: senderName };
+    } else if (body.kind === 'safety_yes') {
+      if (session.activated_by !== auth.user.id) {
+        return respond({ error: 'Only the person in the alert can confirm safety' }, 403);
+      }
+      recipient = partnerId;
+      title = `${senderName} is safe now ✓`;
+      message = 'They tapped Yes — they are safe and the alert is resolved.';
+      channelId = 'moments';
+      sound = 'nearus_moment.wav';
+      categoryId = 'moment';
+      interruptionLevel = 'time-sensitive';
+      extraData = { session_id: session.id, partner_name: senderName };
+    } else {
+      if (session.activated_by !== auth.user.id) {
+        return respond({ error: 'Only the person in the alert can reply' }, 403);
+      }
+      recipient = partnerId;
+      title = `URGENT · ${senderName} is NOT safe yet`;
+      message = 'They tapped No on your safety check. Open NearUs right now for live location & call.';
+      channelId = 'emergency';
+      sound = 'nearus_emergency.wav';
+      categoryId = 'emergency';
+      interruptionLevel = 'critical';
+      extraData = { session_id: session.id, activation_level: 'sos', partner_name: senderName };
+    }
   } else {
     const { data: event, error: emEventError } = await admin
       .from('emergency_events')
@@ -263,6 +327,7 @@ Deno.serve(async (request) => {
   }
 
   // Run preferences, devices, and (only for retries) prior-delivery check in parallel (saves 2 full DB RTTs).
+  const isSafetyAction = body.kind === 'safety_check' || body.kind === 'safety_yes' || body.kind === 'safety_no';
   const [prefRes, devRes, priorRes] = await Promise.all([
     admin
       .from('notification_preferences')
@@ -275,7 +340,7 @@ Deno.serve(async (request) => {
       .eq('user_id', recipient)
       .is('revoked_at', null)
       .not('push_token', 'is', null),
-    createdByRequest
+    createdByRequest || isSafetyAction
       ? Promise.resolve({ data: [] as { push_token: string; status: string }[], error: null })
       : admin
           .from('notification_deliveries')
@@ -359,7 +424,7 @@ Deno.serve(async (request) => {
     channelId,
     categoryId,
     interruptionLevel,
-    ...(body.kind === 'emergency' || body.kind === 'call' ? { sticky: true, badge: 1 } : {}),
+    ...(body.kind === 'emergency' || body.kind === 'call' || body.kind === 'safety_check' || body.kind === 'safety_no' ? { sticky: true, badge: 1 } : {}),
     data: { kind: body.kind, event_id: sourceId, ...extraData },
   }));
 
@@ -473,11 +538,13 @@ Deno.serve(async (request) => {
   // but log any database error loudly so failures are never silent.
   runInBackground(
     (async () => {
-      const { error: auditError } = await admin
-        .from('notification_deliveries')
-        .upsert(rows, { onConflict: 'source_type,source_id,push_token' });
-      if (auditError) {
-        console.error('[dispatch-notification] notification_deliveries upsert failed', { sourceId, auditError });
+      if (!isSafetyAction) {
+        const { error: auditError } = await admin
+          .from('notification_deliveries')
+          .upsert(rows, { onConflict: 'source_type,source_id,push_token' });
+        if (auditError) {
+          console.error('[dispatch-notification] notification_deliveries upsert failed', { sourceId, auditError });
+        }
       }
       if (staleTokens.length) {
         const { error: revokeError } = await admin
