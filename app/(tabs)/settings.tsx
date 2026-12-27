@@ -25,7 +25,13 @@ import {
   hideQuickBarNotification,
   setQuickBarEnabled,
 } from '@/services/quickBar';
-import { getShakeSosEnabled, setShakeSosEnabled } from '@/services/shakeSos';
+import {
+  getShakeSosEnabled,
+  isBatteryUnrestricted,
+  openVendorAutostartSettings,
+  requestUnrestrictedBattery,
+  setShakeSosEnabled,
+} from '@/services/shakeSos';
 import { EmergencySetupModal } from '@/components/EmergencySetupModal';
 import { stopBackgroundLocationUpdates } from '@/services/backgroundLocation';
 import {
@@ -115,6 +121,7 @@ export default function SettingsScreen() {
   const [quickBarOn, setQuickBarOn] = useState(false);
   const [quickBarBusy, setQuickBarBusy] = useState(false);
   const [shakeSosOn, setShakeSosOn] = useState(true);
+  const [batteryUnrestricted, setBatteryUnrestricted] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -221,6 +228,7 @@ export default function SettingsScreen() {
     void getWidgetDetailsEnabled().then((value) => { if (active) setWidgetDetails(value); }).catch(() => undefined);
     void getQuickBarEnabled().then((value) => { if (active) setQuickBarOn(value); }).catch(() => undefined);
     void getShakeSosEnabled().then((value) => { if (active) setShakeSosOn(value); }).catch(() => undefined);
+    void isBatteryUnrestricted().then((value) => { if (active) setBatteryUnrestricted(value); }).catch(() => undefined);
     void getPushRegistrationStatus().then((status) => { if (active) setPushStatus(status); }).catch(() => undefined);
     return () => { active = false; };
   }, []));
@@ -651,6 +659,57 @@ export default function SettingsScreen() {
                     disabled={false}
                     onValueChange={(value) => void toggleShakeSos(value)}
                   />
+                ) : null}
+
+                {Platform.OS === 'android' && shakeSosOn ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      tapHaptic();
+                      if (batteryUnrestricted === true) {
+                        void openVendorAutostartSettings();
+                      } else {
+                        Alert.alert(
+                          'Keep Shake Guard reliable',
+                          'Allow Unrestricted battery and enable Autostart so your phone never pauses Shake-to-SOS when the screen is off.',
+                          [
+                            { text: 'Autostart', onPress: () => { void openVendorAutostartSettings(); } },
+                            {
+                              text: 'Allow unrestricted',
+                              onPress: () => {
+                                void requestUnrestrictedBattery().then(() => {
+                                  setTimeout(() => {
+                                    void isBatteryUnrestricted().then(setBatteryUnrestricted).catch(() => undefined);
+                                  }, 800);
+                                });
+                              },
+                            },
+                          ],
+                        );
+                      }
+                    }}
+                    style={styles.navRow}
+                  >
+                    <View style={[styles.iconBox, batteryUnrestricted === true && styles.iconBoxTeal]}>
+                      <Ionicons
+                        name={batteryUnrestricted === true ? 'battery-charging-outline' : 'battery-half-outline'}
+                        size={17}
+                        color={batteryUnrestricted === true ? colors.accent : '#F59E0B'}
+                      />
+                    </View>
+                    <View style={styles.flex}>
+                      <Text style={styles.rowTitle}>Keep Shake Guard active</Text>
+                      <Text style={styles.rowSub}>
+                        {batteryUnrestricted === true
+                          ? 'Unrestricted battery on · tap for Autostart'
+                          : 'Tap to allow unrestricted battery & Autostart'}
+                      </Text>
+                    </View>
+                    {batteryUnrestricted === true ? (
+                      <StatusPill label="READY" tone="accent" />
+                    ) : null}
+                    <Ionicons name="chevron-forward" size={16} color={colors.textSubtle} />
+                  </Pressable>
                 ) : null}
 
                 {Platform.OS === 'android' ? (

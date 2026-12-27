@@ -1,6 +1,7 @@
 package expo.modules.nearuswidget
 
 import android.app.NotificationManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
@@ -8,6 +9,7 @@ import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.glance.appwidget.updateAll
 import expo.modules.kotlin.functions.Coroutine
@@ -263,6 +265,79 @@ class NearUsWidgetModule : Module() {
       val context = appContext.reactContext?.applicationContext ?: return@AsyncFunction false
       return@AsyncFunction context.getSharedPreferences(NearUsShakeManager.PREFS, Context.MODE_PRIVATE)
         .contains(NearUsShakeManager.KEY_ENABLED)
+    }
+
+    AsyncFunction("isIgnoringBatteryOptimizations") {
+      val context = appContext.reactContext?.applicationContext ?: return@AsyncFunction false
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return@AsyncFunction true
+      val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return@AsyncFunction false
+      return@AsyncFunction pm.isIgnoringBatteryOptimizations(context.packageName)
+    }
+
+    AsyncFunction("openBatteryOptimizationSettings") {
+      val context = appContext.reactContext?.applicationContext ?: return@AsyncFunction Unit
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val ignoring = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+        if (!ignoring) {
+          try {
+            val req = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+              data = Uri.parse("package:${context.packageName}")
+              addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(req)
+            return@AsyncFunction Unit
+          } catch (_: Throwable) {}
+        }
+      }
+      try {
+        val details = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+          data = Uri.parse("package:${context.packageName}")
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(details)
+      } catch (_: Throwable) {}
+      return@AsyncFunction Unit
+    }
+
+    AsyncFunction("openAutostartSettings") {
+      val context = appContext.reactContext?.applicationContext ?: return@AsyncFunction Unit
+      val candidates = listOf(
+        // Xiaomi / Redmi / POCO
+        ComponentName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity"),
+        // Vivo / iQOO
+        ComponentName("com.iqoo.secure", "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"),
+        ComponentName("com.vivo.permissionmanager", "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"),
+        // Oppo / Realme
+        ComponentName("com.coloros.safecenter", "com.coloros.safecenter.permission.startup.StartupAppListActivity"),
+        ComponentName("com.oplus.safecenter", "com.oplus.safecenter.permission.startup.StartupAppListActivity"),
+        // OnePlus
+        ComponentName("com.oneplus.security", "com.oneplus.security.chainlaunch.view.ChainLaunchAppListActivity"),
+        // Huawei / Honor
+        ComponentName("com.huawei.systemmanager", "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
+        // Samsung Device Care
+        ComponentName("com.samsung.android.lool", "com.samsung.android.sm.battery.ui.BatteryActivity"),
+      )
+      for (cn in candidates) {
+        try {
+          val intent = Intent().apply {
+            component = cn
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+          }
+          if (intent.resolveActivity(context.packageManager) != null) {
+            context.startActivity(intent)
+            return@AsyncFunction Unit
+          }
+        } catch (_: Throwable) {}
+      }
+      try {
+        val details = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+          data = Uri.parse("package:${context.packageName}")
+          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(details)
+      } catch (_: Throwable) {}
+      return@AsyncFunction Unit
     }
   }
 }

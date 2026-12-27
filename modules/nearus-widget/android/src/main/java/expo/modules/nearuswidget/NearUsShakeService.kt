@@ -1,5 +1,6 @@
 package expo.modules.nearuswidget
 
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -8,6 +9,7 @@ import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.hardware.Sensor
@@ -17,6 +19,8 @@ import android.hardware.SensorManager
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -213,14 +217,25 @@ object NearUsShakeManager {
 class NearUsShakeService : Service(), SensorEventListener {
   private var sensorManager: SensorManager? = null
   private var registered = false
+  private var screenReceiverRegistered = false
   private var firstSpikeAt = 0L
   private var lastEmitAt = 0L
+  private var wakeLock: PowerManager.WakeLock? = null
+
+  private val screenReceiver = object : BroadcastReceiver() {
+    override fun onReceive(context: Context?, intent: Intent?) {
+      if (!NearUsShakeManager.isEnabled(applicationContext)) return
+      // Some OEMs silently detach sensor listeners during Doze; re-bind cleanly on wake/unlock.
+      reregisterAccelerometer()
+    }
+  }
 
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onCreate() {
     super.onCreate()
     startGuardForeground()
+    registerScreenReceiver()
     registerAccelerometer()
   }
 
@@ -230,8 +245,68 @@ class NearUsShakeService : Service(), SensorEventListener {
       return START_NOT_STICKY
     }
     startGuardForeground()
-    registerAccelerometer()
+    registerScreenReceiver()
+    reregisterAccelerometer()
     return START_STICKY
+  }
+
+  override fun onTaskRemoved(rootIntent: Intent?) {
+    super.onTaskRemoved(rootIntent)
+    if (!NearUsShakeManager.isEnabled(applicationContext)) return
+    // Schedule an immediate restart if the user swipes NearUs away from Recents.
+    try {
+      val restartIntent = Intent(applicationContext, NearUsShakeService::class.java)
+      val pi = PendingIntent.getService(
+        applicationContext,
+        2099,
+        restartIntent,
+        NearUsShakeManager.pendingFlags(),
+      )
+      val am = getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+      am.set(
+        AlarmManager.ELAPSED_REALTIME_WAKEUP,
+        SystemClock.elapsedRealtime() + 1_500L,
+        pi,
+      )
+    } catch (_: Throwable) {}
+  }
+
+  private fun acquireBriefWakeLock() {
+    try {
+      val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+      if (wakeLock == null) {
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nearus:shake_spike")
+        wakeLock?.setReferenceCounted(false)
+      }
+      // Held ONLY for 4s after a shake spike (never 24/7) so Doze cannot stall the 2nd spike/alert.
+      wakeLock?.acquire(4_000L)
+    } catch (_: Throwable) {}
+  }
+
+  private fun registerScreenReceiver() {
+    if (screenReceiverRegistered) return
+    try {
+      val filter = IntentFilter().apply {
+        addAction(Intent.ACTION_SCREEN_ON)
+        addAction(Intent.ACTION_USER_PRESENT)
+      }
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+      } else {
+        registerReceiver(screenReceiver, filter)
+      }
+      screenReceiverRegistered = true
+    } catch (_: Throwable) {}
+  }
+
+  private fun reregisterAccelerometer() {
+    if (registered) {
+      try {
+        sensorManager?.unregisterListener(this)
+      } catch (_: Throwable) {}
+      registered = false
+    }
+    registerAccelerometer()
   }
 
   private fun startGuardForeground() {
@@ -297,12 +372,14 @@ class NearUsShakeService : Service(), SensorEventListener {
 
     if (firstSpikeAt == 0L || now - firstSpikeAt > 1_200L) {
       firstSpikeAt = now
+      acquireBriefWakeLock()
       return
     }
     if (now - firstSpikeAt < 160L) return
 
     firstSpikeAt = 0L
     lastEmitAt = now
+    acquireBriefWakeLock()
     NearUsShakeManager.vibrateBrief(applicationContext)
 
     // Foreground: pop the in-app single-tap SOS modal instantly.
@@ -316,12 +393,21 @@ class NearUsShakeService : Service(), SensorEventListener {
   override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
   override fun onDestroy() {
+    if (screenReceiverRegistered) {
+      try {
+        unregisterReceiver(screenReceiver)
+      } catch (_: Throwable) {}
+      screenReceiverRegistered = false
+    }
     if (registered) {
       try {
         sensorManager?.unregisterListener(this)
       } catch (_: Throwable) {}
       registered = false
     }
+    try {
+      if (wakeLock?.isHeld == true) wakeLock?.release()
+    } catch (_: Throwable) {}
     super.onDestroy()
   }
 }

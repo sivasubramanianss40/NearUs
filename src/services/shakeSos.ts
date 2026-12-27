@@ -8,6 +8,9 @@ type NativeShakeModule = {
   setShakeSosEnabled?: (enabled: boolean) => Promise<void>;
   isShakeSosEnabled?: () => Promise<boolean>;
   hasShakeSosPreference?: () => Promise<boolean>;
+  isIgnoringBatteryOptimizations?: () => Promise<boolean>;
+  openBatteryOptimizationSettings?: () => Promise<void>;
+  openAutostartSettings?: () => Promise<void>;
   addListener?: (eventName: string, listener: (payload: { gForce?: number }) => void) => { remove: () => void };
 };
 
@@ -63,6 +66,28 @@ export async function syncShakeSosSetting(): Promise<boolean> {
     await mod.setShakeSosEnabled(enabled).catch(() => undefined);
   }
   return enabled;
+}
+
+export async function isBatteryUnrestricted(): Promise<boolean | null> {
+  const mod = getNativeModule();
+  if (!mod || typeof mod.isIgnoringBatteryOptimizations !== 'function') return null;
+  try {
+    return await mod.isIgnoringBatteryOptimizations();
+  } catch {
+    return null;
+  }
+}
+
+export async function requestUnrestrictedBattery(): Promise<void> {
+  const mod = getNativeModule();
+  if (!mod || typeof mod.openBatteryOptimizationSettings !== 'function') return;
+  await mod.openBatteryOptimizationSettings().catch(() => undefined);
+}
+
+export async function openVendorAutostartSettings(): Promise<void> {
+  const mod = getNativeModule();
+  if (!mod || typeof mod.openAutostartSettings !== 'function') return;
+  await mod.openAutostartSettings().catch(() => undefined);
 }
 
 export function subscribeShakeSos(onShake: () => void): () => void {
