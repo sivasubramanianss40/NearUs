@@ -690,6 +690,7 @@ export default function SettingsScreen() {
                           'Keep Shake Guard reliable',
                           'Allow Unrestricted battery and enable Autostart so your phone never pauses Shake-to-SOS when the screen is off.',
                           [
+                            { text: 'Cancel', style: 'cancel' },
                             { text: 'Autostart', onPress: () => { void openVendorAutostartSettings(); } },
                             {
                               text: 'Allow unrestricted',
@@ -702,6 +703,7 @@ export default function SettingsScreen() {
                               },
                             },
                           ],
+                          { cancelable: true },
                         );
                       }
                     }}

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Animated, Easing, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Ionicons } from '@expo/vector-icons';
 import { AlertRequest, dismissActiveAlert, subscribeToAppAlerts } from '@/services/alert';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { colors, elevation, fontFamily } from '@/theme/tokens';
@@ -79,7 +80,20 @@ export function AppAlertHost() {
           ]}
         >
           <View style={styles.copy}>
-            <Text style={styles.title}>{request.title}</Text>
+            <View style={styles.titleRow}>
+              <Text style={styles.title}>{request.title}</Text>
+              {request.cancelable ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Close dialog"
+                  hitSlop={10}
+                  onPress={dismiss}
+                  style={styles.closeBtn}
+                >
+                  <Ionicons name="close" size={18} color={colors.textMuted} />
+                </Pressable>
+              ) : null}
+            </View>
             {request.message ? <Text style={styles.message}>{request.message}</Text> : null}
           </View>
 
@@ -154,13 +168,29 @@ const styles = StyleSheet.create({
   copy: {
     gap: 6,
   },
+  titleRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
   title: {
+    flex: 1,
     fontFamily: fontFamily.medium,
     color: colors.text,
     fontSize: 17,
     lineHeight: 23,
     fontWeight: '600',
     letterSpacing: -0.25,
+  },
+  closeBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: 'rgba(255, 255, 255, 0.06)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: -2,
   },
   message: {
     fontFamily: fontFamily.regular,
