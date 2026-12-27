@@ -13,9 +13,9 @@ const respond = (body: unknown, status = 200) =>
 const runInBackground = (promise: Promise<unknown>) => {
   const edge = (globalThis as { EdgeRuntime?: { waitUntil?: (p: Promise<unknown>) => void } }).EdgeRuntime;
   if (typeof edge?.waitUntil === 'function') {
-    edge.waitUntil(promise);
+    edge.waitUntil(promise.catch((err) => console.error('[dispatch-notification] background task error', err)));
   } else {
-    void promise.catch(() => undefined);
+    void promise.catch((err) => console.error('[dispatch-notification] background task error', err));
   }
 };
 
@@ -312,18 +312,23 @@ Deno.serve(async (request) => {
   }
 
   if (error) {
+    console.error('[dispatch-notification] device_sessions query failed', { recipient, error });
     return response(
-      createdByRequest ? { sent: 0, failed: 0, delivery_error: 'Could not load devices' } : { error: 'Could not load devices' },
+      createdByRequest ? { sent: 0, failed: 0, delivery_error: `Could not load devices: ${error.message}` } : { error: 'Could not load devices' },
       createdByRequest ? 200 : 500,
     );
   }
 
   const tokens = [...new Set((devices ?? []).map((row) => row.push_token).filter(Boolean))];
-  if (!tokens.length) return response({ sent: 0, failed: 0, suppressed: 'no_registered_devices' });
+  if (!tokens.length) {
+    console.warn('[dispatch-notification] no active push devices', { kind: body.kind, sourceId, recipient });
+    return response({ sent: 0, failed: 0, suppressed: 'no_registered_devices' });
+  }
 
   if (priorError) {
+    console.error('[dispatch-notification] notification_deliveries lookup failed', { sourceId, priorError });
     return response(
-      createdByRequest ? { sent: 0, failed: 0, delivery_error: 'Could not check prior delivery' } : { error: 'Could not check prior delivery' },
+      createdByRequest ? { sent: 0, failed: 0, delivery_error: `Could not check prior delivery: ${priorError.message}` } : { error: 'Could not check prior delivery' },
       createdByRequest ? 200 : 500,
     );
   }
@@ -379,6 +384,34 @@ Deno.serve(async (request) => {
     const apiErr = Array.isArray(result?.errors) && result.errors[0]?.message
       ? String(result.errors[0].message)
       : `Push provider request failed (HTTP ${provider.status})`;
+    console.error('[dispatch-notification] Expo Push HTTP error', {
+      status: provider.status,
+      kind: body.kind,
+      sourceId,
+      recipient,
+      result,
+    });
+    const retryAt = new Date(Date.now() + 60_000).toISOString();
+    runInBackground(
+      (async () => {
+        const { error: upsertErr } = await admin.from('notification_deliveries').upsert(
+          messages.map((msg) => ({
+            source_type: body.kind,
+            source_id: sourceId,
+            recipient_id: recipient,
+            push_token: msg.to,
+            status: 'failed',
+            error_message: apiErr.slice(0, 500),
+            attempts: 1,
+            next_retry_at: retryAt,
+          })),
+          { onConflict: 'source_type,source_id,push_token' },
+        );
+        if (upsertErr) {
+          console.error('[dispatch-notification] failed to audit HTTP error in notification_deliveries', upsertErr);
+        }
+      })(),
+    );
     return response(
       createdByRequest ? { sent: 0, failed: messages.length, delivery_error: apiErr } : { error: apiErr },
       createdByRequest ? 200 : 502,
@@ -391,6 +424,16 @@ Deno.serve(async (request) => {
       ? [result.data]
       : [];
   const sent = tickets.filter((ticket) => ticket?.status === 'ok').length;
+  if (sent < messages.length) {
+    console.error('[dispatch-notification] Expo Push returned non-ok tickets', {
+      kind: body.kind,
+      sourceId,
+      recipient,
+      sent,
+      total: messages.length,
+      result,
+    });
+  }
   const staleTokens: string[] = [];
   const retryAt = new Date(Date.now() + 60_000).toISOString();
 
@@ -413,21 +456,29 @@ Deno.serve(async (request) => {
     };
   });
 
-  // Write delivery audit & revoke stale tokens AFTER sending response to client (saves 1-2 DB RTTs per tap).
-  const backgroundTasks: Promise<unknown>[] = [
-    admin.from('notification_deliveries').upsert(rows, { onConflict: 'source_type,source_id,push_token' }),
-  ];
-  if (staleTokens.length) {
-    backgroundTasks.push(
-      admin
-        .from('device_sessions')
-        .update({ revoked_at: new Date().toISOString() })
-        .eq('user_id', recipient)
-        .in('push_token', staleTokens)
-        .is('revoked_at', null),
-    );
-  }
-  runInBackground(Promise.allSettled(backgroundTasks));
+  // Write delivery audit & revoke stale tokens AFTER sending response to client,
+  // but log any database error loudly so failures are never silent.
+  runInBackground(
+    (async () => {
+      const { error: auditError } = await admin
+        .from('notification_deliveries')
+        .upsert(rows, { onConflict: 'source_type,source_id,push_token' });
+      if (auditError) {
+        console.error('[dispatch-notification] notification_deliveries upsert failed', { sourceId, auditError });
+      }
+      if (staleTokens.length) {
+        const { error: revokeError } = await admin
+          .from('device_sessions')
+          .update({ revoked_at: new Date().toISOString() })
+          .eq('user_id', recipient)
+          .in('push_token', staleTokens)
+          .is('revoked_at', null);
+        if (revokeError) {
+          console.error('[dispatch-notification] stale device_sessions revoke failed', { recipient, revokeError });
+        }
+      }
+    })(),
+  );
 
   return response({ sent, failed: messages.length - sent, tickets, revoked_stale_devices: staleTokens.length });
 });
