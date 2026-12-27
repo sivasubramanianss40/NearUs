@@ -44,6 +44,27 @@ export default function CallScreen() {
   const connectStartedRef = useRef(false);
   const permsRequestedRef = useRef(false);
   const timeoutFiredRef = useRef(false);
+  const mountedRef = useRef(true);
+  const ensurePermsRef = useRef<((isVideoCall: boolean) => Promise<{ mic: boolean; cam: boolean }>) | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // Reset per-call refs whenever navigating to a new call (e.g. "Call again")
+  useEffect(() => {
+    connectStartedRef.current = false;
+    permsRequestedRef.current = false;
+    timeoutFiredRef.current = false;
+    setLivekitSession(null);
+    setElapsedSec(0);
+    setMediaState('idle');
+    setMediaDetail(null);
+    setPermDenied(null);
+  }, [callId]);
 
   const loadState = useCallback(async () => {
     if (!supabase || !callId) {
@@ -100,13 +121,13 @@ export default function CallScreen() {
   }, [callId]);
 
   // Request microphone (and camera for video calls) right when call screen opens
-  const ensureCallPermissions = useCallback(async (isVideoCall: boolean) => {
+  const ensureCallPermissions = useCallback(async (isVideoCall: boolean): Promise<{ mic: boolean; cam: boolean }> => {
     const mic = micPerm?.granted ? micPerm : await requestMicPerm();
     if (!mic.granted) {
       setPermDenied('mic');
       setMediaState('pending');
       setMediaDetail('Microphone access is required for voice and video calls. Enable it in Settings.');
-      return false;
+      return { mic: false, cam: false };
     }
     if (isVideoCall) {
       const cam = cameraPerm?.granted ? cameraPerm : await requestCameraPerm();
@@ -115,34 +136,47 @@ export default function CallScreen() {
         setPermDenied('camera');
         setMediaState('pending');
         setMediaDetail('Camera access is off. Voice works, or enable Camera in Settings for HD video.');
-        return false;
+        return { mic: true, cam: false };
       }
+      setPermDenied(null);
+      return { mic: true, cam: true };
     }
     setPermDenied(null);
-    return true;
+    return { mic: true, cam: false };
   }, [micPerm, cameraPerm, requestMicPerm, requestCameraPerm]);
+
+  ensurePermsRef.current = ensureCallPermissions;
 
   useEffect(() => {
     if (!call || ['ended', 'declined', 'missed'].includes(call.status) || permsRequestedRef.current) return;
     permsRequestedRef.current = true;
     void ensureCallPermissions(call.call_type === 'video');
-  }, [call, ensureCallPermissions]);
+  }, [call?.id, call?.status, call?.call_type, ensureCallPermissions]);
 
-  // Connect LiveKit HD token once when call becomes active (no duplicate re-runs)
+  // Connect LiveKit HD token once per active call.
+  // Depend on primitive fields (NOT the call object) so Realtime UPDATE rows never
+  // cancel and silently discard the in-flight token fetch!
+  const activeCallId = call?.id ?? null;
+  const activeCoupleId = call?.couple_id ?? null;
+  const activeCallStatus = call?.status ?? null;
+  const activeCallType = call?.call_type ?? null;
+
   useEffect(() => {
-    if (!call || call.status !== 'active' || connectStartedRef.current) return;
+    if (!activeCallId || !activeCoupleId || activeCallStatus !== 'active' || connectStartedRef.current) return;
     connectStartedRef.current = true;
-    let cancelled = false;
 
     const connect = async () => {
-      await ensureCallPermissions(call.call_type === 'video');
+      const isVideoCall = activeCallType === 'video';
+      if (ensurePermsRef.current) {
+        await ensurePermsRef.current(isVideoCall);
+      }
       try {
-        const payload = await requestLiveKitToken(call.couple_id, call.id);
-        if (cancelled) return;
+        const payload = await requestLiveKitToken(activeCoupleId, activeCallId);
+        if (!mountedRef.current) return;
         const nativeReady = ensureLiveKitGlobals() && isLiveKitAvailable();
         if (nativeReady) {
-          await startCallAudioSession(call.call_type === 'video');
-          if (!cancelled) {
+          await startCallAudioSession(isVideoCall);
+          if (mountedRef.current) {
             setLivekitSession(payload);
             setMediaState('ready');
             setMediaDetail(null);
@@ -154,7 +188,8 @@ export default function CallScreen() {
           );
         }
       } catch (error) {
-        if (!cancelled) {
+        if (mountedRef.current) {
+          connectStartedRef.current = false; // Allow retry if status re-triggers
           setMediaState('pending');
           setMediaDetail(
             error instanceof Error
@@ -166,10 +201,7 @@ export default function CallScreen() {
     };
 
     void connect();
-    return () => {
-      cancelled = true;
-    };
-  }, [call, ensureCallPermissions]);
+  }, [activeCallId, activeCoupleId, activeCallStatus, activeCallType]);
 
   // Tear down native call AudioSession when call ends or screen unmounts
   useEffect(() => {
@@ -236,6 +268,8 @@ export default function CallScreen() {
     if (!call || busy) return;
     tapHaptic();
     setBusy(true);
+    setLivekitSession(null);
+    void stopCallAudioSession();
     try {
       await endCall(call.id);
       leave();
@@ -329,6 +363,8 @@ export default function CallScreen() {
           serverUrl={livekitSession.url}
           token={livekitSession.token}
           isVideo={isVideo}
+          audioAllowed={Boolean(micPerm?.granted)}
+          videoAllowed={Boolean(cameraPerm?.granted)}
           micMuted={micMuted}
           speakerOn={speakerOn}
           cameraOn={cameraOn}

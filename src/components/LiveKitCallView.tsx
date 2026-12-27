@@ -11,7 +11,7 @@ import {
   useRemoteParticipants,
   useTracks,
 } from '@livekit/react-native';
-import { ConnectionState, Track, VideoPresets } from 'livekit-client';
+import { ConnectionState, MediaDeviceFailure, Track, VideoPresets } from 'livekit-client';
 import { applyCallAudioOutput } from '@/services/livekit';
 import { tapHaptic } from '@/services/haptics';
 import { Alert } from '@/services/alert';
@@ -24,6 +24,8 @@ type LiveKitCallViewProps = {
   serverUrl: string;
   token: string;
   isVideo: boolean;
+  audioAllowed: boolean;
+  videoAllowed: boolean;
   micMuted: boolean;
   speakerOn: boolean;
   cameraOn: boolean;
@@ -40,6 +42,8 @@ export function LiveKitCallView({
   serverUrl,
   token,
   isVideo,
+  audioAllowed,
+  videoAllowed,
   micMuted,
   speakerOn,
   cameraOn,
@@ -52,19 +56,25 @@ export function LiveKitCallView({
   onRoomDisconnected,
 }: LiveKitCallViewProps) {
   const [roomError, setRoomError] = useState<string | null>(null);
+  const initialVideo = isVideo && videoAllowed && cameraOn;
+  const initialAudio = audioAllowed && !micMuted;
 
   return (
     <LiveKitRoom
       serverUrl={serverUrl}
       token={token}
       connect
-      audio={{
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      }}
+      audio={
+        initialAudio
+          ? {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            }
+          : false
+      }
       video={
-        isVideo
+        initialVideo
           ? {
               resolution: VideoPresets.h720.resolution,
               facingMode: cameraFacing === 'front' ? 'user' : 'environment',
@@ -86,6 +96,15 @@ export function LiveKitCallView({
         onConnectionStatus('connected');
       }}
       onDisconnected={() => onRoomDisconnected()}
+      onMediaDeviceFailure={(failure) => {
+        const msg = failure === MediaDeviceFailure.PermissionDenied
+          ? 'Camera or mic permission denied in Android Settings.'
+          : failure === MediaDeviceFailure.DeviceInUse
+            ? 'Camera or microphone is being used by another app.'
+            : 'Could not start camera or microphone.';
+        setRoomError(msg);
+        onConnectionStatus('error', msg);
+      }}
       onError={(err) => {
         setRoomError(err.message || 'Could not connect to LiveKit.');
         onConnectionStatus('error', err.message);
@@ -93,6 +112,8 @@ export function LiveKitCallView({
     >
       <LiveKitCallStage
         isVideo={isVideo}
+        audioAllowed={audioAllowed}
+        videoAllowed={videoAllowed}
         micMuted={micMuted}
         speakerOn={speakerOn}
         cameraOn={cameraOn}
@@ -114,6 +135,8 @@ type StageProps = Omit<LiveKitCallViewProps, 'serverUrl' | 'token' | 'onRoomDisc
 
 function LiveKitCallStage({
   isVideo,
+  audioAllowed,
+  videoAllowed,
   micMuted,
   speakerOn,
   cameraOn,
@@ -157,15 +180,15 @@ function LiveKitCallStage({
 
   // Sync mute state to LiveKit local mic track
   useEffect(() => {
-    if (connectionState !== ConnectionState.Connected) return;
+    if (connectionState !== ConnectionState.Connected || !audioAllowed) return;
     void localParticipant.setMicrophoneEnabled(!micMuted).catch(() => undefined);
-  }, [connectionState, localParticipant, micMuted]);
+  }, [connectionState, localParticipant, audioAllowed, micMuted]);
 
   // Sync camera enabled state to LiveKit local video track
   useEffect(() => {
-    if (!isVideo || connectionState !== ConnectionState.Connected) return;
+    if (!isVideo || !videoAllowed || connectionState !== ConnectionState.Connected) return;
     void localParticipant.setCameraEnabled(cameraOn).catch(() => undefined);
-  }, [isVideo, connectionState, localParticipant, cameraOn]);
+  }, [isVideo, videoAllowed, connectionState, localParticipant, cameraOn]);
 
   // Sync speaker / earpiece routing
   useEffect(() => {
@@ -215,7 +238,7 @@ function LiveKitCallStage({
       {/* Full-screen remote HD video when available */}
       {showRemoteVideo && remoteTrack && isTrackReference(remoteTrack) ? (
         <View style={StyleSheet.absoluteFill}>
-          <VideoTrack trackRef={remoteTrack} style={StyleSheet.absoluteFillObject} objectFit="cover" />
+          <VideoTrack trackRef={remoteTrack} style={StyleSheet.absoluteFillObject} objectFit="cover" zOrder={0} />
           <View style={styles.remoteScrimTop} />
           <View style={styles.remoteScrimBottom} />
         </View>
