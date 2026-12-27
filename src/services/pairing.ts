@@ -134,9 +134,16 @@ export async function sendHeartbeat(
   }
   return {
     eventId: data.event_id as string,
-    delivery: data as { sent?: number; failed?: number; suppressed?: string; delivery_error?: string; revoked_stale_devices?: number },
+    delivery: data as HeartbeatDelivery,
   };
 }
+
+export type HeartbeatTicket = {
+  status?: string;
+  id?: string;
+  message?: string;
+  details?: { error?: string };
+};
 
 export type HeartbeatDelivery = {
   sent?: number;
@@ -144,6 +151,7 @@ export type HeartbeatDelivery = {
   suppressed?: string;
   delivery_error?: string;
   revoked_stale_devices?: number;
+  tickets?: HeartbeatTicket[];
 };
 
 export type DeliveryVerdict = {
@@ -153,7 +161,8 @@ export type DeliveryVerdict = {
 
 /**
  * Turns dispatch-notification's real response into an honest confirmation string
- * so the user always knows whether their partner's phone actually received the push.
+ * so the user always knows whether their partner's phone actually received the push
+ * (and why, if not).
  */
 export function describeHeartbeatDelivery(
   label: string,
@@ -173,11 +182,27 @@ export function describeHeartbeatDelivery(
       return { delivered: false, message: `Not delivered · no push device on ${first}’s phone` };
     case 'already_delivered':
       return { delivered: true, message: `${label} delivered to ${first} ✓` };
-    default:
-      if (delivery?.delivery_error || (typeof delivery?.failed === 'number' && delivery.failed > 0)) {
+    default: {
+      const failedTicket = delivery?.tickets?.find((t) => t?.status !== 'ok');
+      const code = failedTicket?.details?.error;
+      if (code === 'DeviceNotRegistered') {
+        return { delivered: false, message: `Not delivered · ${first}’s token expired (tap Fix push on her phone)` };
+      }
+      if (code === 'InvalidCredentials') {
+        return { delivered: false, message: `Not delivered · FCM push credentials missing/mismatch` };
+      }
+      if (code === 'MessageRateExceeded') {
+        return { delivered: false, message: `Not delivered · rate limited, try again shortly` };
+      }
+      const detail = (delivery?.delivery_error ?? code ?? failedTicket?.message ?? '').trim();
+      if (detail) {
+        return { delivered: false, message: `Not delivered · ${detail.slice(0, 64)}` };
+      }
+      if (typeof delivery?.failed === 'number' && delivery.failed > 0) {
         return { delivered: false, message: `Not delivered to ${first} · saved in app` };
       }
       return { delivered: false, message: `Not confirmed for ${first} · saved in app` };
+    }
   }
 }
 

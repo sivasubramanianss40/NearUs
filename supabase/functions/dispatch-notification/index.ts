@@ -376,13 +376,20 @@ Deno.serve(async (request) => {
 
   const result = await provider.json().catch(() => null);
   if (!provider.ok || !result) {
+    const apiErr = Array.isArray(result?.errors) && result.errors[0]?.message
+      ? String(result.errors[0].message)
+      : `Push provider request failed (HTTP ${provider.status})`;
     return response(
-      createdByRequest ? { sent: 0, failed: messages.length, delivery_error: 'Push provider request failed' } : { error: 'Push provider request failed' },
+      createdByRequest ? { sent: 0, failed: messages.length, delivery_error: apiErr } : { error: apiErr },
       createdByRequest ? 200 : 502,
     );
   }
 
-  const tickets = Array.isArray(result?.data) ? result.data : [];
+  const tickets = Array.isArray(result?.data)
+    ? result.data
+    : result?.data && typeof result.data === 'object'
+      ? [result.data]
+      : [];
   const sent = tickets.filter((ticket) => ticket?.status === 'ok').length;
   const staleTokens: string[] = [];
   const retryAt = new Date(Date.now() + 60_000).toISOString();
