@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Component, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Image, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -26,6 +26,7 @@ import {
 } from '@/services/calls';
 import { ensureLiveKitGlobals, isLiveKitAvailable, startCallAudioSession, stopCallAudioSession } from '@/services/livekit';
 import { startCallRingtone, stopCallRingtone } from '@/services/callRingtone';
+import { setCallKeepAwake } from '@/services/keepAwake';
 import { getCoupleE2EEKey } from '@/services/e2ee';
 import type { LiveKitCallView as LiveKitCallViewType, LiveKitConnectionStatus } from '@/components/LiveKitCallView';
 import { getAvatarUrl } from '@/services/profile';
@@ -37,6 +38,33 @@ import { colors, fontFamily } from '@/theme/tokens';
 import { Alert } from '@/services/alert';
 
 const RING_TIMEOUT_SEC = 45;
+
+let cachedLiveKitComponent: typeof LiveKitCallViewType | null = null;
+function getLiveKitViewComponent(): typeof LiveKitCallViewType | null {
+  if (!isLiveKitAvailable()) return null;
+  if (!cachedLiveKitComponent) {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    cachedLiveKitComponent = (require('@/components/LiveKitCallView') as { LiveKitCallView: typeof LiveKitCallViewType }).LiveKitCallView;
+  }
+  return cachedLiveKitComponent;
+}
+
+class CallMediaErrorBoundary extends Component<
+  { children: ReactNode; onRecover: () => void },
+  { hasError: boolean }
+> {
+  state = { hasError: false };
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+  componentDidCatch() {
+    this.props.onRecover();
+  }
+  render() {
+    if (this.state.hasError) return null;
+    return this.props.children;
+  }
+}
 
 export default function CallScreen() {
   const { id, facing: initialFacingParam } = useLocalSearchParams<{ id?: string; facing?: string }>();
@@ -379,14 +407,24 @@ export default function CallScreen() {
     void connect();
   }, [activeCallId, activeCoupleId, activeCallStatus, activeCallType, userId, call?.caller_id]);
 
-  // Tear down native call AudioSession & ringtone when call ends or screen unmounts
+  // Always keep the screen awake during an active or ringing call so Android
+  // never sleeps to black mid-conversation, then restore user's Settings toggle on exit.
   useEffect(() => {
-    if (call && ['ended', 'declined', 'missed'].includes(call.status)) {
+    void setCallKeepAwake(true);
+    return () => {
+      void setCallKeepAwake(false);
+    };
+  }, []);
+
+  // Tear down native call AudioSession & ringtone when call ends or screen unmounts
+  const statusForTeardown = call?.status ?? null;
+  useEffect(() => {
+    if (statusForTeardown && ['ended', 'declined', 'missed'].includes(statusForTeardown)) {
       stopCallRingtone();
       setLivekitSession(null);
       void stopCallAudioSession();
     }
-  }, [call]);
+  }, [call?.id, statusForTeardown]);
 
   // Continuous default ringtone only for incoming voice/video calls (not calm one-way check-in requests).
   const ringUserId = userId;
@@ -422,15 +460,23 @@ export default function CallScreen() {
     setCameraFacing((f) => (f === 'front' ? 'back' : 'front'));
   }, []);
 
+  const handleRoomDisconnected = useCallback(() => {
+    if (leavingRef.current || !mountedRef.current) return;
+    setLivekitSession(null);
+    void stopCallAudioSession();
+  }, []);
+
   // Active call timer
+  const callStatus = call?.status ?? null;
+  const callAnsweredAt = call?.answered_at ?? null;
   useEffect(() => {
-    if (!call || call.status !== 'active' || !call.answered_at) return;
-    const start = new Date(call.answered_at).getTime();
+    if (callStatus !== 'active' || !callAnsweredAt) return;
+    const start = new Date(callAnsweredAt).getTime();
     const tick = () => setElapsedSec(Math.max(0, Math.floor((Date.now() - start) / 1000)));
     tick();
     const timer = setInterval(tick, 1000);
     return () => clearInterval(timer);
-  }, [call]);
+  }, [call?.id, callStatus, callAnsweredAt]);
 
   // Auto-end ringing calls after 45s so they never stay stuck indefinitely
   useEffect(() => {
@@ -556,9 +602,7 @@ export default function CallScreen() {
   const requestedLens = cameraFacingForType(call?.call_type);
   const liveKitRole: 'call' | 'viewer' | 'sharer' = isViewer ? 'viewer' : isSharer ? 'sharer' : 'call';
   const liveKitActive = Boolean(!closing && call?.status === 'active' && livekitSession && isLiveKitAvailable());
-  const LiveKitViewComponent = liveKitActive
-    ? (require('@/components/LiveKitCallView') as { LiveKitCallView: typeof LiveKitCallViewType }).LiveKitCallView
-    : null;
+  const LiveKitViewComponent = liveKitActive ? getLiveKitViewComponent() : null;
   const hasCamPermission = Boolean(cameraPerm?.granted || camGranted);
   // Never turn on ringing camera preview for one-way check-ins (only after partner taps Allow & share).
   const showRingingCamera = Boolean(!closing && !isOneWayCheckin && call?.status === 'ringing' && isVideo && cameraOn && hasCamPermission && !liveKitActive);
@@ -608,28 +652,27 @@ export default function CallScreen() {
     >
       {/* LiveKit full-screen HD call / one-way camera check-in stage */}
       {liveKitActive && livekitSession && LiveKitViewComponent ? (
-        <LiveKitViewComponent
-          serverUrl={livekitSession.url}
-          token={livekitSession.token}
-          e2eeKey={e2eeKey}
-          isVideo={isVideo}
-          role={liveKitRole}
-          audioAllowed={isOneWayAudio ? isSharer && Boolean(micPerm?.granted || micGranted) : !isOneWayCamera && Boolean(micPerm?.granted || micGranted)}
-          videoAllowed={isOneWayCamera && isSharer ? Boolean(cameraPerm?.granted || camGranted) : !isViewer && isVideo && Boolean(cameraPerm?.granted || camGranted)}
-          micMuted={isOneWayCamera || (isOneWayAudio && isViewer) ? true : micMuted}
-          speakerOn={isOneWayCamera ? false : isOneWayAudio && isViewer ? speakerOn : speakerOn}
-          cameraOn={isViewer || isOneWayAudio ? false : cameraOn}
-          cameraFacing={cameraFacing}
-          partnerName={partnerName}
-          partnerPhoto={partnerPhoto}
-          timerText={formatTimer(elapsedSec)}
-          onFlipCamera={handleFlipCamera}
-          onConnectionStatus={handleLiveKitStatus}
-          onRoomDisconnected={() => {
-            setLivekitSession(null);
-            void stopCallAudioSession();
-          }}
-        />
+        <CallMediaErrorBoundary onRecover={handleRoomDisconnected}>
+          <LiveKitViewComponent
+            serverUrl={livekitSession.url}
+            token={livekitSession.token}
+            e2eeKey={e2eeKey}
+            isVideo={isVideo}
+            role={liveKitRole}
+            audioAllowed={isOneWayAudio ? isSharer && Boolean(micPerm?.granted || micGranted) : !isOneWayCamera && Boolean(micPerm?.granted || micGranted)}
+            videoAllowed={isOneWayCamera && isSharer ? Boolean(cameraPerm?.granted || camGranted) : !isViewer && isVideo && Boolean(cameraPerm?.granted || camGranted)}
+            micMuted={isOneWayCamera || (isOneWayAudio && isViewer) ? true : micMuted}
+            speakerOn={isOneWayCamera ? false : isOneWayAudio && isViewer ? speakerOn : speakerOn}
+            cameraOn={isViewer || isOneWayAudio ? false : cameraOn}
+            cameraFacing={cameraFacing}
+            partnerName={partnerName}
+            partnerPhoto={partnerPhoto}
+            timerText={formatTimer(elapsedSec)}
+            onFlipCamera={handleFlipCamera}
+            onConnectionStatus={handleLiveKitStatus}
+            onRoomDisconnected={handleRoomDisconnected}
+          />
+        </CallMediaErrorBoundary>
       ) : null}
 
       {/* Full-screen live camera preview while ringing (like WhatsApp / FaceTime) */}

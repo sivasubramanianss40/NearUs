@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -67,16 +67,22 @@ export function LiveKitCallView(props: LiveKitCallViewProps) {
 function EncryptedLiveKitRoom(props: LiveKitCallViewProps & { e2eeKey: string }) {
   const { keyProvider, e2eeManager } = useRNE2EEManager({ sharedKey: props.e2eeKey });
   const [keyReady, setKeyReady] = useState(false);
+  const appliedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     let active = true;
-    setKeyReady(false);
+    if (appliedKeyRef.current === props.e2eeKey) {
+      setKeyReady(true);
+      return;
+    }
     void keyProvider
       .setSharedKey(props.e2eeKey)
       .then(() => {
+        appliedKeyRef.current = props.e2eeKey;
         if (active) setKeyReady(true);
       })
       .catch(() => {
+        appliedKeyRef.current = props.e2eeKey;
         if (active) setKeyReady(true);
       });
     return () => {
@@ -84,10 +90,13 @@ function EncryptedLiveKitRoom(props: LiveKitCallViewProps & { e2eeKey: string })
     };
   }, [keyProvider, props.e2eeKey]);
 
-  const roomOptions: RoomOptions = {
-    ...BASE_ROOM_OPTIONS,
-    encryption: { e2eeManager },
-  };
+  const roomOptions = useMemo<RoomOptions>(
+    () => ({
+      ...BASE_ROOM_OPTIONS,
+      encryption: { e2eeManager },
+    }),
+    [e2eeManager],
+  );
 
   return <LiveKitRoomShell {...props} connect={keyReady} roomOptions={roomOptions} e2eeActive />;
 }
@@ -118,50 +127,88 @@ function LiveKitRoomShell({
   e2eeActive: boolean;
 }) {
   const [roomError, setRoomError] = useState<string | null>(null);
-  const initialVideo = role !== 'viewer' && isVideo && videoAllowed && cameraOn;
-  const initialAudio = (role === 'call' || (!isVideo && role === 'sharer')) && audioAllowed && !micMuted;
+
+  // Freeze initial capture options at mount so 1s timer ticks and mid-call
+  // mute/camera toggles never force useLiveKitRoom to re-call room.connect()
+  // or tear down RoomEvent listeners while speaking.
+  const initialVideoRef = useRef<boolean | null>(null);
+  const initialAudioRef = useRef<boolean | null>(null);
+  const initialFacingRef = useRef<'front' | 'back' | null>(null);
+  if (initialVideoRef.current === null) {
+    initialVideoRef.current = role !== 'viewer' && isVideo && videoAllowed && cameraOn;
+  }
+  if (initialAudioRef.current === null) {
+    initialAudioRef.current = (role === 'call' || (!isVideo && role === 'sharer')) && audioAllowed && !micMuted;
+  }
+  if (initialFacingRef.current === null) {
+    initialFacingRef.current = cameraFacing;
+  }
+
+  const audioOption = useMemo(
+    () =>
+      initialAudioRef.current
+        ? {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          }
+        : false,
+    [],
+  );
+  const videoOption = useMemo(
+    () =>
+      initialVideoRef.current
+        ? {
+            resolution: VideoPresets.h720.resolution,
+            facingMode: (initialFacingRef.current === 'front' ? 'user' : 'environment') as 'user' | 'environment',
+          }
+        : false,
+    [],
+  );
+
+  // Keep callback identities stable for the entire call lifetime.
+  // In @livekit/components-react, changing onError re-runs room.connect()!
+  const onConnectionStatusRef = useRef(onConnectionStatus);
+  const onRoomDisconnectedRef = useRef(onRoomDisconnected);
+  onConnectionStatusRef.current = onConnectionStatus;
+  onRoomDisconnectedRef.current = onRoomDisconnected;
+
+  const handleConnected = useCallback(() => {
+    setRoomError(null);
+    onConnectionStatusRef.current('connected');
+  }, []);
+
+  const handleDisconnected = useCallback(() => {
+    onRoomDisconnectedRef.current();
+  }, []);
+
+  const handleMediaDeviceFailure = useCallback((failure?: MediaDeviceFailure) => {
+    const msg = failure === MediaDeviceFailure.PermissionDenied
+      ? 'Camera or mic permission denied in Android Settings.'
+      : failure === MediaDeviceFailure.DeviceInUse
+        ? 'Camera or microphone is being used by another app.'
+        : 'Could not start camera or microphone.';
+    setRoomError(msg);
+    onConnectionStatusRef.current('error', msg);
+  }, []);
+
+  const handleError = useCallback((err: Error) => {
+    setRoomError(err.message || 'Could not connect to LiveKit.');
+    onConnectionStatusRef.current('error', err.message);
+  }, []);
 
   return (
     <LiveKitRoom
       serverUrl={serverUrl}
       token={token}
       connect={connect}
-      audio={
-        initialAudio
-          ? {
-              echoCancellation: true,
-              noiseSuppression: true,
-              autoGainControl: true,
-            }
-          : false
-      }
-      video={
-        initialVideo
-          ? {
-              resolution: VideoPresets.h720.resolution,
-              facingMode: cameraFacing === 'front' ? 'user' : 'environment',
-            }
-          : false
-      }
+      audio={audioOption}
+      video={videoOption}
       options={roomOptions}
-      onConnected={() => {
-        setRoomError(null);
-        onConnectionStatus('connected');
-      }}
-      onDisconnected={() => onRoomDisconnected()}
-      onMediaDeviceFailure={(failure) => {
-        const msg = failure === MediaDeviceFailure.PermissionDenied
-          ? 'Camera or mic permission denied in Android Settings.'
-          : failure === MediaDeviceFailure.DeviceInUse
-            ? 'Camera or microphone is being used by another app.'
-            : 'Could not start camera or microphone.';
-        setRoomError(msg);
-        onConnectionStatus('error', msg);
-      }}
-      onError={(err) => {
-        setRoomError(err.message || 'Could not connect to LiveKit.');
-        onConnectionStatus('error', err.message);
-      }}
+      onConnected={handleConnected}
+      onDisconnected={handleDisconnected}
+      onMediaDeviceFailure={handleMediaDeviceFailure}
+      onError={handleError}
     >
       <LiveKitCallStage
         isVideo={isVideo}
@@ -313,10 +360,10 @@ function LiveKitCallStage({
           : timerText;
 
   return (
-    <View style={StyleSheet.absoluteFill}>
+    <View style={[StyleSheet.absoluteFill, styles.stageRoot]}>
       {/* Full-screen remote HD video (or sharer's own live camera preview) */}
       {showSharerFull && localTrack && isTrackReference(localTrack) ? (
-        <View style={StyleSheet.absoluteFill}>
+        <View style={[StyleSheet.absoluteFill, styles.stageRoot]}>
           <VideoTrack
             trackRef={localTrack}
             style={StyleSheet.absoluteFillObject}
@@ -328,7 +375,7 @@ function LiveKitCallStage({
           <View style={styles.remoteScrimBottom} />
         </View>
       ) : showRemoteVideo && remoteTrack && isTrackReference(remoteTrack) ? (
-        <View style={StyleSheet.absoluteFill}>
+        <View style={[StyleSheet.absoluteFill, styles.stageRoot]}>
           <VideoTrack trackRef={remoteTrack} style={StyleSheet.absoluteFillObject} objectFit="cover" zOrder={0} />
           <View style={styles.remoteScrimTop} />
           <View style={styles.remoteScrimBottom} />
@@ -432,6 +479,9 @@ function LiveKitCallStage({
 }
 
 const styles = StyleSheet.create({
+  stageRoot: {
+    backgroundColor: colors.background,
+  },
   portraitStage: {
     flex: 1,
     alignItems: 'center',

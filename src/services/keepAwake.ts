@@ -47,3 +47,18 @@ export async function syncKeepScreenOn(): Promise<void> {
     await mod.setKeepScreenOn(enabled).catch(() => undefined);
   }
 }
+
+/**
+ * Temporarily forces FLAG_KEEP_SCREEN_ON during an active/ringing call
+ * without overwriting the user's saved Settings preference.
+ */
+export async function setCallKeepAwake(active: boolean): Promise<void> {
+  if (active) {
+    const mod = getNativeModule();
+    if (mod?.setKeepScreenOn) {
+      await mod.setKeepScreenOn(true).catch(() => undefined);
+    }
+    return;
+  }
+  await syncKeepScreenOn();
+}
