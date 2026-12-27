@@ -10,6 +10,15 @@ const HEARTBEAT_TYPES = new Set(['thinking_of_you', 'hug', 'kiss', 'good_morning
 const respond = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...cors, 'Content-Type': 'application/json' } });
 
+const runInBackground = (promise: Promise<unknown>) => {
+  const edge = (globalThis as { EdgeRuntime?: { waitUntil?: (p: Promise<unknown>) => void } }).EdgeRuntime;
+  if (typeof edge?.waitUntil === 'function') {
+    edge.waitUntil(promise);
+  } else {
+    void promise.catch(() => undefined);
+  }
+};
+
 Deno.serve(async (request) => {
   if (request.method === 'OPTIONS') return new Response('ok', { headers: cors });
   if (request.method !== 'POST') return respond({ error: 'Method not allowed' }, 405);
@@ -58,6 +67,13 @@ Deno.serve(async (request) => {
   let createdByRequest = false;
   let extraData: Record<string, string> = {};
 
+  // Fetch sender profile in parallel with event lookup/creation (saves 1 full DB round-trip on every tap).
+  const profilePromise = admin
+    .from('profiles')
+    .select('display_name')
+    .eq('id', auth.user.id)
+    .maybeSingle();
+
   if (body.kind === 'heartbeat') {
     if (!sourceId) {
       const { data: createdId, error: createError } = await userClient.rpc('send_heartbeat', {
@@ -69,11 +85,14 @@ Deno.serve(async (request) => {
       sourceId = createdId;
       createdByRequest = true;
     }
-    let { data: event, error: eventError } = await admin
-      .from('heartbeat_events')
-      .select('id,sender_id,receiver_id,event_type,message')
-      .eq('id', sourceId)
-      .maybeSingle();
+    let [{ data: event, error: eventError }, { data: profile }] = await Promise.all([
+      admin
+        .from('heartbeat_events')
+        .select('id,sender_id,receiver_id,event_type,message')
+        .eq('id', sourceId)
+        .maybeSingle(),
+      profilePromise,
+    ]);
     if (!event) {
       // Fallback via user JWT (RLS grants sender SELECT on their own heartbeat_events row).
       const userRes = await userClient
@@ -95,7 +114,6 @@ Deno.serve(async (request) => {
       return respond({ error: `Event not found (id=${sourceId})` }, 404);
     }
     recipient = event.receiver_id;
-    const { data: profile } = await admin.from('profiles').select('display_name').eq('id', auth.user.id).maybeSingle();
     const senderName = (profile?.display_name ?? 'Your partner').trim().split(' ')[0] || 'Your partner';
 
     const copyMap: Record<string, { title: string; body: string; channel: string; sound: string; category: string }> = {
@@ -164,16 +182,18 @@ Deno.serve(async (request) => {
     }
     extraData = { event_type: event.event_type, partner_name: senderName };
   } else if (body.kind === 'call') {
-    const { data: call, error: callError } = await admin
-      .from('call_sessions')
-      .select('id,caller_id,callee_id,call_type,status')
-      .eq('id', sourceId)
-      .maybeSingle();
+    const [{ data: call, error: callError }, { data: profile }] = await Promise.all([
+      admin
+        .from('call_sessions')
+        .select('id,caller_id,callee_id,call_type,status')
+        .eq('id', sourceId)
+        .maybeSingle(),
+      profilePromise,
+    ]);
     if (callError) return respond({ error: `Call lookup failed: ${callError.message}`, code: callError.code }, 500);
     if (!call || call.caller_id !== auth.user.id || call.status !== 'ringing') {
       return respond({ error: 'Ringing call not found' }, 404);
     }
-    const { data: profile } = await admin.from('profiles').select('display_name').eq('id', auth.user.id).maybeSingle();
     const callerName = (profile?.display_name ?? 'Your partner').trim().split(' ')[0] || 'Your partner';
     recipient = call.callee_id;
     title = call.call_type === 'video' ? `${callerName} is video calling` : `${callerName} is calling`;
@@ -201,13 +221,15 @@ Deno.serve(async (request) => {
     if (!session || session.activated_by !== auth.user.id || session.status !== 'active' || !session.couple_id) {
       return respond({ error: 'Active paired emergency not found' }, 404);
     }
-    const { data: couple } = await admin
-      .from('couples')
-      .select('user_one,user_two,status')
-      .eq('id', session.couple_id)
-      .maybeSingle();
+    const [{ data: couple }, { data: profile }] = await Promise.all([
+      admin
+        .from('couples')
+        .select('user_one,user_two,status')
+        .eq('id', session.couple_id)
+        .maybeSingle(),
+      profilePromise,
+    ]);
     if (!couple || couple.status !== 'active') return respond({ error: 'Active pairing not found' }, 409);
-    const { data: profile } = await admin.from('profiles').select('display_name').eq('id', auth.user.id).maybeSingle();
     const senderName = (profile?.display_name ?? 'Your partner').trim().split(' ')[0] || 'Your partner';
     recipient = couple.user_one === auth.user.id ? couple.user_two : couple.user_one;
     title = session.activation_level === 'sos'
@@ -227,11 +249,30 @@ Deno.serve(async (request) => {
     };
   }
 
-  const { data: preferences } = await admin
-    .from('notification_preferences')
-    .select('heartbeat_enabled,emergency_enabled,quiet_hours_enabled,quiet_hours_start,quiet_hours_end,timezone')
-    .eq('user_id', recipient)
-    .maybeSingle();
+  // Run preferences, devices, and (only for retries) prior-delivery check in parallel (saves 2 full DB RTTs).
+  const [prefRes, devRes, priorRes] = await Promise.all([
+    admin
+      .from('notification_preferences')
+      .select('heartbeat_enabled,emergency_enabled,quiet_hours_enabled,quiet_hours_start,quiet_hours_end,timezone')
+      .eq('user_id', recipient)
+      .maybeSingle(),
+    admin
+      .from('device_sessions')
+      .select('push_token')
+      .eq('user_id', recipient)
+      .is('revoked_at', null)
+      .not('push_token', 'is', null),
+    createdByRequest
+      ? Promise.resolve({ data: [] as { push_token: string; status: string }[], error: null })
+      : admin
+          .from('notification_deliveries')
+          .select('push_token,status')
+          .eq('source_type', body.kind)
+          .eq('source_id', sourceId),
+  ]);
+  const preferences = prefRes.data;
+  const { data: devices, error } = devRes;
+  const { data: prior, error: priorError } = priorRes;
 
   const response = (bodyData: Record<string, unknown>, status = 200) =>
     respond(createdByRequest ? { saved: true, event_id: sourceId, ...bodyData } : bodyData, status);
@@ -270,12 +311,6 @@ Deno.serve(async (request) => {
     }
   }
 
-  const { data: devices, error } = await admin
-    .from('device_sessions')
-    .select('push_token')
-    .eq('user_id', recipient)
-    .is('revoked_at', null)
-    .not('push_token', 'is', null);
   if (error) {
     return response(
       createdByRequest ? { sent: 0, failed: 0, delivery_error: 'Could not load devices' } : { error: 'Could not load devices' },
@@ -286,11 +321,6 @@ Deno.serve(async (request) => {
   const tokens = [...new Set((devices ?? []).map((row) => row.push_token).filter(Boolean))];
   if (!tokens.length) return response({ sent: 0, failed: 0, suppressed: 'no_registered_devices' });
 
-  const { data: prior, error: priorError } = await admin
-    .from('notification_deliveries')
-    .select('push_token,status')
-    .eq('source_type', body.kind)
-    .eq('source_id', sourceId);
   if (priorError) {
     return response(
       createdByRequest ? { sent: 0, failed: 0, delivery_error: 'Could not check prior delivery' } : { error: 'Could not check prior delivery' },
@@ -376,25 +406,21 @@ Deno.serve(async (request) => {
     };
   });
 
+  // Write delivery audit & revoke stale tokens AFTER sending response to client (saves 1-2 DB RTTs per tap).
+  const backgroundTasks: Promise<unknown>[] = [
+    admin.from('notification_deliveries').upsert(rows, { onConflict: 'source_type,source_id,push_token' }),
+  ];
   if (staleTokens.length) {
-    await admin
-      .from('device_sessions')
-      .update({ revoked_at: new Date().toISOString() })
-      .eq('user_id', recipient)
-      .in('push_token', staleTokens)
-      .is('revoked_at', null);
-  }
-
-  const { error: auditError } = await admin
-    .from('notification_deliveries')
-    .upsert(rows, { onConflict: 'source_type,source_id,push_token' });
-  if (auditError) {
-    return response(
-      createdByRequest
-        ? { sent, failed: messages.length - sent, delivery_error: 'Could not save delivery audit' }
-        : { sent, failed: messages.length - sent, tickets, audit_error: 'Could not save delivery audit' },
+    backgroundTasks.push(
+      admin
+        .from('device_sessions')
+        .update({ revoked_at: new Date().toISOString() })
+        .eq('user_id', recipient)
+        .in('push_token', staleTokens)
+        .is('revoked_at', null),
     );
   }
+  runInBackground(Promise.allSettled(backgroundTasks));
 
   return response({ sent, failed: messages.length - sent, tickets, revoked_stale_devices: staleTokens.length });
 });
