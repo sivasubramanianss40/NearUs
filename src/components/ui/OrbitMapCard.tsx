@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Animated, Image, Linking, PanResponder, Pressable, StyleSheet, Text, View } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Svg, { Line } from 'react-native-svg';
@@ -16,8 +16,8 @@ export type MapLayer = 'satellite' | 'street' | 'dark';
 const LAYER_KEY = 'nearus.orbit.map-layer';
 const BASE_TILE_SIZE = 256;
 const CARD_HEIGHT = 336;
-const MIN_ZOOM = 3;
-const MAX_ZOOM = 19;
+const MIN_ZOOM = 2;
+const MAX_ZOOM = 19.5;
 
 const LAYER_META: Record<MapLayer, { label: string; maxNative: number; tint: string }> = {
   satellite: { label: 'Sat', maxNative: 19, tint: 'rgba(6, 14, 13, 0.18)' },
@@ -89,13 +89,13 @@ function touchDistance(touches: readonly { pageX: number; pageY: number }[]): nu
   return Math.hypot(touches[0].pageX - touches[1].pageX, touches[0].pageY - touches[1].pageY);
 }
 
-function touchMidpoint(touches: readonly { locationX: number; locationY: number }[]): { x: number; y: number } {
+function touchPageMidpoint(touches: readonly { pageX: number; pageY: number }[]): { x: number; y: number } {
   if (touches.length < 2) {
-    return touches[0] ? { x: touches[0].locationX, y: touches[0].locationY } : { x: 0, y: 0 };
+    return touches[0] ? { x: touches[0].pageX, y: touches[0].pageY } : { x: 0, y: 0 };
   }
   return {
-    x: (touches[0].locationX + touches[1].locationX) / 2,
-    y: (touches[0].locationY + touches[1].locationY) / 2,
+    x: (touches[0].pageX + touches[1].pageX) / 2,
+    y: (touches[0].pageY + touches[1].pageY) / 2,
   };
 }
 
@@ -139,14 +139,20 @@ export function OrbitMapCard({
   const [manualCenter, setManualCenter] = useState<{ lat: number; lon: number } | null>(null);
   const [manualZoom, setManualZoom] = useState<number | null>(null);
 
+  const cardRef = useRef<View | null>(null);
+  const cardWindowOriginRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const pinchScale = useRef(new Animated.Value(1)).current;
   const panTranslate = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
 
   const pinchStartDistRef = useRef<number | null>(null);
-  const pinchStartMidRef = useRef<{ x: number; y: number } | null>(null);
+  const pinchStartPageMidRef = useRef<{ x: number; y: number } | null>(null);
+  const pinchStartLocalMidRef = useRef<{ x: number; y: number } | null>(null);
+  const panOriginPageRef = useRef<{ x: number; y: number } | null>(null);
   const wasPinchingRef = useRef(false);
+  const gestureActiveRef = useRef(false);
   const currentRatioRef = useRef(1);
-  const panStartRef = useRef<{ x: number; y: number; dx: number; dy: number }>({ x: 0, y: 0, dx: 0, dy: 0 });
+  const currentDeltaRef = useRef<{ dx: number; dy: number }>({ dx: 0, dy: 0 });
+  const lastTapRef = useRef<{ at: number; x: number; y: number } | null>(null);
   const onMapInteractRef = useRef(onMapInteract);
   onMapInteractRef.current = onMapInteract;
 
@@ -203,119 +209,218 @@ export function OrbitMapCard({
   const activeCenter = manualCenter ?? autoCenter;
   centerRef.current = activeCenter;
 
-  const commitZoomDelta = (delta: number) => {
+  // Reset transient gesture transform in the exact frame React commits new tile positions (zero snap-flash!).
+  useLayoutEffect(() => {
+    if (!gestureActiveRef.current) {
+      pinchScale.setValue(1);
+      panTranslate.setValue({ x: 0, y: 0 });
+    }
+  }, [activeCenter.lat, activeCenter.lon, zoom, pinchScale, panTranslate]);
+
+  const commitZoomDelta = (delta: number, focalLocal?: { x: number; y: number }) => {
     if (!delta) return;
-    const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoomRef.current + delta));
-    setManualZoom(nextZoom);
-    if (!manualCenter) {
-      setManualCenter(centerRef.current);
+    const startZ = zoomRef.current;
+    const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round((startZ + delta) * 2) / 2));
+    if (Math.abs(nextZoom - startZ) < 0.01) return;
+    if (focalLocal) {
+      const b = boxRef.current;
+      const scaleFactor = 2 ** (nextZoom - startZ);
+      const startPx = latLonToWorldPx(centerRef.current.lat, centerRef.current.lon, startZ, BASE_TILE_SIZE);
+      const fx = focalLocal.x - b.w / 2;
+      const fy = focalLocal.y - b.h / 2;
+      const nextCenter = worldPxToLatLon(
+        (startPx.x + fx) * scaleFactor - fx,
+        (startPx.y + fy) * scaleFactor - fy,
+        nextZoom,
+        BASE_TILE_SIZE,
+      );
+      setManualZoom(nextZoom);
+      setManualCenter(nextCenter);
+    } else {
+      setManualZoom(nextZoom);
+      if (!manualCenter) setManualCenter(centerRef.current);
     }
   };
 
-  const commitPanAndZoom = (dx: number, dy: number, ratio: number, focal: { x: number; y: number } | null) => {
+  const commitPanAndZoom = (
+    dx: number,
+    dy: number,
+    ratio: number,
+    focalLocal: { x: number; y: number } | null,
+  ) => {
     const startZ = zoomRef.current;
     const startCenter = centerRef.current;
     const b = boxRef.current;
     const startPx = latLonToWorldPx(startCenter.lat, startCenter.lon, startZ, BASE_TILE_SIZE);
 
-    if (ratio !== 1 && focal) {
-      const delta = Math.round(Math.log2(ratio));
-      const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, startZ + delta));
+    if (Math.abs(ratio - 1) > 0.01 && focalLocal) {
+      // Smooth continuous fractional zoom — no snapping back or jarring 2x jump!
+      const rawNext = startZ + Math.log2(ratio);
+      const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.round(rawNext * 100) / 100));
       const scaleFactor = 2 ** (nextZoom - startZ);
-      // Keep whichever exact spot the user pinched centered under their fingers.
-      const focalOffsetX = focal.x - b.w / 2;
-      const focalOffsetY = focal.y - b.h / 2;
-      const focalWorldX = startPx.x + focalOffsetX - dx;
-      const focalWorldY = startPx.y + focalOffsetY - dy;
-      const newCenterWorldX = focalWorldX * scaleFactor - focalOffsetX;
-      const newCenterWorldY = focalWorldY * scaleFactor - focalOffsetY;
+      const fx = focalLocal.x - b.w / 2;
+      const fy = focalLocal.y - b.h / 2;
+      // Keep whichever exact geographic point sat under startMid at curMid after zooming.
+      const focalWorldX = startPx.x + fx;
+      const focalWorldY = startPx.y + fy;
+      const newCenterWorldX = focalWorldX * scaleFactor - (fx + dx);
+      const newCenterWorldY = focalWorldY * scaleFactor - (fy + dy);
       const nextCenter = worldPxToLatLon(newCenterWorldX, newCenterWorldY, nextZoom, BASE_TILE_SIZE);
       setManualZoom(nextZoom);
       setManualCenter(nextCenter);
-      if (delta !== 0) tapHaptic();
       return;
     }
 
-    if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
+    if (Math.abs(dx) > 1.5 || Math.abs(dy) > 1.5) {
       const nextCenter = worldPxToLatLon(startPx.x - dx, startPx.y - dy, startZ, BASE_TILE_SIZE);
       setManualCenter(nextCenter);
       setManualZoom(startZ);
     }
   };
 
+  const refreshCardOrigin = () => {
+    cardRef.current?.measureInWindow((wx, wy) => {
+      if (Number.isFinite(wx) && Number.isFinite(wy)) {
+        cardWindowOriginRef.current = { x: wx, y: wy };
+      }
+    });
+  };
+
   const panResponder = useRef(
     PanResponder.create({
       onStartShouldSetPanResponderCapture: (evt) => evt.nativeEvent.touches.length >= 2,
       onMoveShouldSetPanResponderCapture: (evt, gs) =>
-        evt.nativeEvent.touches.length >= 2 || Math.hypot(gs.dx, gs.dy) > 6,
+        evt.nativeEvent.touches.length >= 2 || Math.hypot(gs.dx, gs.dy) > 5,
       onPanResponderTerminationRequest: () => false,
       onShouldBlockNativeResponder: () => true,
       onPanResponderGrant: (evt) => {
+        gestureActiveRef.current = true;
         onMapInteractRef.current?.(true);
+        refreshCardOrigin();
         const touches = evt.nativeEvent.touches;
-        panStartRef.current = { x: 0, y: 0, dx: 0, dy: 0 };
+        currentDeltaRef.current = { dx: 0, dy: 0 };
         currentRatioRef.current = 1;
         if (touches.length >= 2) {
           wasPinchingRef.current = true;
+          const pageMid = touchPageMidpoint(touches);
           pinchStartDistRef.current = touchDistance(touches) || null;
-          pinchStartMidRef.current = touchMidpoint(touches);
+          pinchStartPageMidRef.current = pageMid;
+          pinchStartLocalMidRef.current = {
+            x: pageMid.x - cardWindowOriginRef.current.x,
+            y: pageMid.y - cardWindowOriginRef.current.y,
+          };
+          panOriginPageRef.current = null;
         } else {
           wasPinchingRef.current = false;
           pinchStartDistRef.current = null;
-          pinchStartMidRef.current = null;
+          pinchStartPageMidRef.current = null;
+          pinchStartLocalMidRef.current = null;
+          panOriginPageRef.current = touches[0]
+            ? { x: touches[0].pageX, y: touches[0].pageY }
+            : null;
         }
       },
       onPanResponderMove: (evt, gs) => {
         const touches = evt.nativeEvent.touches;
         if (touches.length >= 2) {
-          wasPinchingRef.current = true;
           const dist = touchDistance(touches);
-          const mid = touchMidpoint(touches);
-          if (pinchStartDistRef.current === null || pinchStartDistRef.current <= 0) {
-            pinchStartDistRef.current = dist;
-            pinchStartMidRef.current = mid;
+          const pageMid = touchPageMidpoint(touches);
+          if (!wasPinchingRef.current || pinchStartDistRef.current === null || pinchStartDistRef.current <= 0 || !pinchStartPageMidRef.current || !pinchStartLocalMidRef.current) {
+            // Smooth transition from 1-finger pan into 2-finger pinch (preserve current pan offset).
+            wasPinchingRef.current = true;
+            pinchStartDistRef.current = dist || 1;
+            pinchStartPageMidRef.current = pageMid;
+            pinchStartLocalMidRef.current = {
+              x: pageMid.x - cardWindowOriginRef.current.x - currentDeltaRef.current.dx,
+              y: pageMid.y - cardWindowOriginRef.current.y - currentDeltaRef.current.dy,
+            };
             return;
           }
-          const clampedRatio = Math.max(0.35, Math.min(3.5, dist / pinchStartDistRef.current));
-          currentRatioRef.current = clampedRatio;
-          pinchScale.setValue(clampedRatio);
-          if (pinchStartMidRef.current) {
-            const mdx = mid.x - pinchStartMidRef.current.x;
-            const mdy = mid.y - pinchStartMidRef.current.y;
-            panStartRef.current.dx = mdx;
-            panStartRef.current.dy = mdy;
-            panTranslate.setValue({ x: mdx, y: mdy });
-          }
+          const startZ = zoomRef.current;
+          const rawRatio = dist / pinchStartDistRef.current;
+          const minRatio = 2 ** (MIN_ZOOM - startZ);
+          const maxRatio = 2 ** (MAX_ZOOM - startZ);
+          const s = Math.max(minRatio, Math.min(maxRatio, rawRatio));
+          currentRatioRef.current = s;
+
+          const mdx = pageMid.x - pinchStartPageMidRef.current.x;
+          const mdy = pageMid.y - pinchStartPageMidRef.current.y;
+          currentDeltaRef.current = { dx: mdx, dy: mdy };
+
+          // Exact focal-point transform keeping the exact pinched spot locked under your fingers.
+          const b = boxRef.current;
+          const fx = pinchStartLocalMidRef.current.x - b.w / 2;
+          const fy = pinchStartLocalMidRef.current.y - b.h / 2;
+          pinchScale.setValue(s);
+          panTranslate.setValue({
+            x: mdx + fx * (1 - s),
+            y: mdy + fy * (1 - s),
+          });
           return;
         }
 
         // Ignore single-finger tail right after lifting one finger from a pinch.
         if (wasPinchingRef.current) return;
-        panStartRef.current.dx = gs.dx;
-        panStartRef.current.dy = gs.dy;
-        panTranslate.setValue({ x: gs.dx, y: gs.dy });
+        const dx = panOriginPageRef.current && touches[0]
+          ? touches[0].pageX - panOriginPageRef.current.x
+          : gs.dx;
+        const dy = panOriginPageRef.current && touches[0]
+          ? touches[0].pageY - panOriginPageRef.current.y
+          : gs.dy;
+        currentDeltaRef.current = { dx, dy };
+        pinchScale.setValue(1);
+        panTranslate.setValue({ x: dx, y: dy });
       },
-      onPanResponderRelease: () => {
-        const dx = panStartRef.current.dx;
-        const dy = panStartRef.current.dy;
-        const ratio = wasPinchingRef.current ? currentRatioRef.current : 1;
-        const focal = wasPinchingRef.current ? pinchStartMidRef.current : null;
+      onPanResponderRelease: (evt) => {
+        const { dx, dy } = currentDeltaRef.current;
+        const wasPinch = wasPinchingRef.current;
+        const ratio = wasPinch ? currentRatioRef.current : 1;
+        const focal = wasPinch ? pinchStartLocalMidRef.current : null;
+
+        // Detect quick double-tap to zoom in +1 right where the user tapped.
+        const isTap = !wasPinch && Math.hypot(dx, dy) < 6;
+        if (isTap && evt.nativeEvent.changedTouches?.[0]) {
+          const t = evt.nativeEvent.changedTouches[0];
+          const local = {
+            x: t.pageX - cardWindowOriginRef.current.x,
+            y: t.pageY - cardWindowOriginRef.current.y,
+          };
+          const now = Date.now();
+          if (
+            lastTapRef.current &&
+            now - lastTapRef.current.at < 280 &&
+            Math.hypot(local.x - lastTapRef.current.x, local.y - lastTapRef.current.y) < 36
+          ) {
+            lastTapRef.current = null;
+            gestureActiveRef.current = false;
+            onMapInteractRef.current?.(false);
+            tapHaptic();
+            commitZoomDelta(1, local);
+            return;
+          }
+          lastTapRef.current = { at: now, x: local.x, y: local.y };
+        }
+
         pinchStartDistRef.current = null;
-        pinchStartMidRef.current = null;
+        pinchStartPageMidRef.current = null;
+        pinchStartLocalMidRef.current = null;
+        panOriginPageRef.current = null;
         wasPinchingRef.current = false;
         currentRatioRef.current = 1;
-        panStartRef.current = { x: 0, y: 0, dx: 0, dy: 0 };
-        pinchScale.setValue(1);
-        panTranslate.setValue({ x: 0, y: 0 });
+        currentDeltaRef.current = { dx: 0, dy: 0 };
+        gestureActiveRef.current = false;
         onMapInteractRef.current?.(false);
         commitPanAndZoom(dx, dy, ratio, focal);
       },
       onPanResponderTerminate: () => {
         pinchStartDistRef.current = null;
-        pinchStartMidRef.current = null;
+        pinchStartPageMidRef.current = null;
+        pinchStartLocalMidRef.current = null;
+        panOriginPageRef.current = null;
         wasPinchingRef.current = false;
         currentRatioRef.current = 1;
-        panStartRef.current = { x: 0, y: 0, dx: 0, dy: 0 };
+        currentDeltaRef.current = { dx: 0, dy: 0 };
+        gestureActiveRef.current = false;
         pinchScale.setValue(1);
         panTranslate.setValue({ x: 0, y: 0 });
         onMapInteractRef.current?.(false);
@@ -327,7 +432,8 @@ export function OrbitMapCard({
     if (!focusPoint) return null;
 
     const maxNative = LAYER_META[layer].maxNative;
-    const tileZoom = Math.min(maxNative, zoom);
+    // Use floor() so continuous fractional zoom (e.g. 16.4) always scales up crisp sharp tiles!
+    const tileZoom = Math.min(maxNative, Math.floor(zoom));
     const overZoomScale = 2 ** (zoom - tileZoom);
     const renderedTileSize = BASE_TILE_SIZE * overZoomScale;
 
@@ -441,12 +547,14 @@ export function OrbitMapCard({
 
   return (
     <View
+      ref={cardRef}
       style={styles.card}
       collapsable={false}
       {...panResponder.panHandlers}
       onLayout={(e) => {
         const { width: lw, height: lh } = e.nativeEvent.layout;
         if (lw > 0 && lh > 0) setBox({ w: lw, h: lh });
+        refreshCardOrigin();
       }}
     >
       {/* Free-pan + focal pinch-scalable tile layer */}
@@ -642,7 +750,7 @@ export function OrbitMapCard({
         </View>
         <View style={styles.overlayBottom}>
           <Text style={styles.place} numberOfLines={1}>{placeLabel}</Text>
-          <Text style={styles.attribution}>© Esri · {zoom}× </Text>
+          <Text style={styles.attribution}>© Esri · {Math.round(zoom * 10) / 10}× </Text>
         </View>
         {telemetry ? (
           <Text style={styles.telemetry} numberOfLines={1}>{telemetry}</Text>
