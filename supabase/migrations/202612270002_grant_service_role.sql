@@ -1,24 +1,34 @@
 -- Ensure Supabase Edge Functions (running with the service_role key) always have
--- explicit access to all tables they read/write during push dispatch, retries,
--- safety timers, LiveKit token validation, and account deletion.
+-- explicit access to all existing backend tables they read/write during push
+-- dispatch, retries, safety timers, LiveKit token validation, and account deletion.
 
 grant usage on schema public to service_role;
 
-grant select, insert, update, delete on table
-  public.profiles,
-  public.couples,
-  public.heartbeat_events,
-  public.permissions,
-  public.location_updates,
-  public.memories,
-  public.emergency_sessions,
-  public.emergency_events,
-  public.notification_preferences,
-  public.device_sessions,
-  public.notification_deliveries,
-  public.call_sessions,
-  public.safety_timers
-to service_role;
+do $$
+declare
+  tbl text;
+begin
+  foreach tbl in array array[
+    'profiles',
+    'couples',
+    'heartbeat_events',
+    'permissions',
+    'location_updates',
+    'memories',
+    'emergency_sessions',
+    'emergency_events',
+    'notification_preferences',
+    'device_sessions',
+    'notification_deliveries',
+    'call_sessions',
+    'safety_timers'
+  ] loop
+    if to_regclass(format('public.%I', tbl)) is not null then
+      execute format('grant select, insert, update, delete on table public.%I to service_role', tbl);
+    end if;
+  end loop;
+end;
+$$;
 
 alter default privileges in schema public
   grant select, insert, update, delete on tables to service_role;
