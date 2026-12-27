@@ -45,7 +45,7 @@ import {
   updateNearUsWidget,
 } from '@/services/widget';
 import { daysSinceLastMet, defaultMeetupState, formatLastMetPrecise, loadMeetupState, type MeetupState } from '@/services/meetup';
-import { successHaptic, tapHaptic, warningHaptic } from '@/services/haptics';
+import { errorHaptic, successHaptic, tapHaptic, warningHaptic } from '@/services/haptics';
 import { distanceKm, formatDaysTogether, formatRelativeTime, isLocationStale } from '@/utils/format';
 import { AffectionIcon, FocusInput, ModernButton, ModernRefreshScroll, NavIcon, NearUsLogo, PairingBond, ScalePressable } from '@/components/ui/UiBundle';
 import { Avatar } from '@/components/ui/Avatar';
@@ -163,10 +163,12 @@ export default function HomeScreen() {
   const [accountLoaded, setAccountLoaded] = useState(false);
   const [sendingType, setSendingType] = useState<string | null>(null);
   const [sentType, setSentType] = useState<string | null>(null);
+  const [failedType, setFailedType] = useState<string | null>(null);
   const [momentOpen, setMomentOpen] = useState(false);
   const [customNote, setCustomNote] = useState('');
   const [sendingNote, setSendingNote] = useState(false);
   const [toastText, setToastText] = useState<string | null>(null);
+  const [toastTone, setToastTone] = useState<'ok' | 'warn' | 'sending'>('ok');
   const [clockTick, setClockTick] = useState(() => Date.now());
 
   const sosFill = useRef(new Animated.Value(0)).current;
@@ -368,8 +370,9 @@ export default function HomeScreen() {
     };
   }, []);
 
-  const showToast = useCallback((text: string, sticky = false) => {
+  const showToast = useCallback((text: string, sticky = false, tone: 'ok' | 'warn' | 'sending' = 'ok') => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToastTone(tone);
     setToastText(text);
     Animated.timing(toastOpacity, { toValue: 1, duration: 140, useNativeDriver: true }).start();
     if (!sticky) {
@@ -377,7 +380,7 @@ export default function HomeScreen() {
         Animated.timing(toastOpacity, { toValue: 0, duration: 220, useNativeDriver: true }).start(({ finished }) => {
           if (finished) setToastText(null);
         });
-      }, 2200);
+      }, 2400);
     }
   }, [toastOpacity]);
 
@@ -704,7 +707,8 @@ export default function HomeScreen() {
     } else {
       setSendingType(type);
       setSentType(null);
-      showToast(`Sending ${shortLabel}…`, true);
+      setFailedType(null);
+      showToast(`Sending ${shortLabel}…`, true, 'sending');
     }
 
     try {
@@ -713,7 +717,7 @@ export default function HomeScreen() {
       if (verdict.delivered) {
         successHaptic();
       } else {
-        warningHaptic();
+        errorHaptic();
       }
       if (type === 'custom') {
         setCustomNote('');
@@ -722,17 +726,30 @@ export default function HomeScreen() {
         setSendingType(null);
         if (verdict.delivered) {
           setSentType(type);
-          if (sentTimerRef.current) clearTimeout(sentTimerRef.current);
-          sentTimerRef.current = setTimeout(() => setSentType(null), 1400);
+          setFailedType(null);
+        } else {
+          setSentType(null);
+          setFailedType(type);
         }
+        if (sentTimerRef.current) clearTimeout(sentTimerRef.current);
+        sentTimerRef.current = setTimeout(() => {
+          setSentType(null);
+          setFailedType(null);
+        }, verdict.delivered ? 1400 : 2200);
       }
-      showToast(verdict.message, false);
+      showToast(verdict.message, false, verdict.delivered ? 'ok' : 'warn');
       const updated = await loadRecentHeartbeats(coupleId).catch(() => null);
       if (updated) setHeartbeats(updated);
     } catch (error) {
-      warningHaptic();
+      errorHaptic();
+      if (type !== 'custom') {
+        setSentType(null);
+        setFailedType(type);
+        if (sentTimerRef.current) clearTimeout(sentTimerRef.current);
+        sentTimerRef.current = setTimeout(() => setFailedType(null), 2200);
+      }
       const first = partnerName?.trim().split(' ')[0] || 'partner';
-      showToast(`Not sent to ${first} · check connection`, false);
+      showToast(`Not sent to ${first} · check connection`, false, 'warn');
       Alert.alert(
         `Could not send to ${first}`,
         error instanceof Error ? error.message : 'Check your internet connection and try again.',
@@ -1125,6 +1142,7 @@ export default function HomeScreen() {
           {QUICK_ORBS.map((item) => {
             const isSending = sendingType === item.type;
             const isSent = sentType === item.type;
+            const isFailed = failedType === item.type;
             const dimmed = sendingType !== null && !isSending;
             return (
               <ScalePressable
@@ -1143,11 +1161,14 @@ export default function HomeScreen() {
                     item.type === 'thinking_of_you' && styles.orbPrimary,
                     isSending && styles.orbSending,
                     isSent && styles.orbSent,
+                    isFailed && styles.orbFailed,
                   ]}
                 >
                   {isSending ? <OrbProgressRing size={orbSize} /> : null}
                   {isSent ? (
                     <Ionicons name="checkmark" size={Math.round(orbSize * 0.46)} color={colors.accent} />
+                  ) : isFailed ? (
+                    <Ionicons name="close" size={Math.round(orbSize * 0.46)} color={colors.dangerText} />
                   ) : (
                     <AffectionIcon
                       type={item.type}
@@ -1156,8 +1177,15 @@ export default function HomeScreen() {
                     />
                   )}
                 </View>
-                <Text style={[styles.orbLabel, (isSending || isSent) && styles.orbLabelActive]} numberOfLines={2}>
-                  {isSending ? 'Sending…' : isSent ? 'Sent' : item.label}
+                <Text
+                  style={[
+                    styles.orbLabel,
+                    (isSending || isSent) && styles.orbLabelActive,
+                    isFailed && styles.orbLabelFailed,
+                  ]}
+                  numberOfLines={2}
+                >
+                  {isSending ? 'Sending…' : isSent ? 'Sent' : isFailed ? 'Not sent' : item.label}
                 </Text>
               </ScalePressable>
             );
@@ -1257,8 +1285,12 @@ export default function HomeScreen() {
           pointerEvents="none"
           style={[styles.toastWrap, { bottom: Math.max(insets.bottom + 8, 14) + 78, opacity: toastOpacity }]}
         >
-          <View style={styles.toastPill}>
-            <Ionicons name="checkmark-circle" size={15} color={colors.accent} />
+          <View style={[styles.toastPill, toastTone === 'warn' && styles.toastPillWarn]}>
+            <Ionicons
+              name={toastTone === 'warn' ? 'alert-circle' : toastTone === 'sending' ? 'time-outline' : 'checkmark-circle'}
+              size={15}
+              color={toastTone === 'warn' ? colors.dangerText : toastTone === 'sending' ? colors.textMuted : colors.accent}
+            />
             <Text style={styles.toastText} numberOfLines={1}>{toastText}</Text>
           </View>
         </Animated.View>
@@ -1565,8 +1597,10 @@ const styles = StyleSheet.create({
   },
   orbSending: { backgroundColor: 'rgba(45, 212, 191, 0.14)', borderColor: 'rgba(45, 212, 191, 0.18)', transform: [{ scale: 0.94 }] },
   orbSent: { backgroundColor: 'rgba(45, 212, 191, 0.18)', borderColor: 'rgba(45, 212, 191, 0.65)' },
+  orbFailed: { backgroundColor: colors.dangerSurface, borderColor: colors.dangerBorder },
   orbDimmed: { opacity: 0.48 },
   orbLabelActive: { color: colors.accent },
+  orbLabelFailed: { color: colors.dangerText },
   orbLabel: {
     fontFamily: fontFamily.regular,
     color: colors.textMuted,
@@ -1733,6 +1767,10 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(12, 22, 20, 0.96)',
     borderWidth: 1,
     borderColor: 'rgba(45, 212, 191, 0.32)',
+  },
+  toastPillWarn: {
+    backgroundColor: 'rgba(28, 12, 13, 0.96)',
+    borderColor: colors.dangerBorder,
   },
   toastText: {
     fontFamily: fontFamily.medium,

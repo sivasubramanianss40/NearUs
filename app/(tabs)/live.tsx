@@ -13,7 +13,7 @@ import {
   type MutualLiveCheckinState,
 } from '@/services/liveCheckin';
 import { readCachedAccount, resolveConnectedUser } from '@/services/sessionCache';
-import { successHaptic, tapHaptic, warningHaptic } from '@/services/haptics';
+import { errorHaptic, successHaptic, tapHaptic } from '@/services/haptics';
 import { ModernRefreshScroll, ScalePressable } from '@/components/ui/UiBundle';
 import { Alert } from '@/services/alert';
 import { colors, fontFamily, radius } from '@/theme/tokens';
@@ -291,7 +291,7 @@ export default function LiveScreen() {
           setSentPingId(id);
           showToast(verdict.message, 'ok', false);
         } else {
-          warningHaptic();
+          errorHaptic();
           setFailedPingId(id);
           showToast(verdict.message, 'warn', false);
         }
@@ -302,7 +302,7 @@ export default function LiveScreen() {
         }, 2200);
       })
       .catch((error) => {
-        warningHaptic();
+        errorHaptic();
         setFailedPingId(id);
         showToast(`Not sent to ${firstNamePartner} · check connection`, 'warn', false);
         Alert.alert(

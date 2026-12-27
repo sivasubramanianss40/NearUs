@@ -37,7 +37,7 @@ import {
   writeCachedAccount,
 } from '@/services/sessionCache';
 import { unregisterPushDevice } from '@/services/notifications';
-import { successHaptic, tapHaptic, warningHaptic } from '@/services/haptics';
+import { errorHaptic, successHaptic, tapHaptic } from '@/services/haptics';
 import { InviteQrCard } from '@/components/InviteQrCard';
 import { QrScannerModal } from '@/components/QrScannerModal';
 import { FocusInput, ModernRefreshScroll, PairingBond, ScalePressable } from '@/components/ui/UiBundle';
@@ -250,14 +250,14 @@ export default function ConnectScreen() {
       if (verdict.delivered) {
         successHaptic();
       } else {
-        warningHaptic();
+        errorHaptic();
         Alert.alert('Delivery update', verdict.message);
       }
       if (type === 'custom') setQuickNote('');
       const updated = await loadRecentHeartbeats(coupleId).catch(() => null);
       if (updated) setHeartbeats(updated);
     } catch (error) {
-      warningHaptic();
+      errorHaptic();
       Alert.alert('Could not send', error instanceof Error ? error.message : 'Please try again.');
     } finally {
       setSending(false);

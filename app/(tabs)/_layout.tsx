@@ -7,7 +7,7 @@ import { NavIcon, type NavIconName } from '@/components/ui/NavIcon';
 import { NavbarSnowCap, HomeSnowfallOverlay, emitSnowWind } from '@/components/ui/MomentSnowfall';
 import { describeHeartbeatDelivery, sendHeartbeat } from '@/services/pairing';
 import { readCachedAccount } from '@/services/sessionCache';
-import { successHaptic, tapHaptic, warningHaptic } from '@/services/haptics';
+import { errorHaptic, successHaptic, tapHaptic } from '@/services/haptics';
 import { Alert } from '@/services/alert';
 import { colors, elevation, fontFamily } from '@/theme/tokens';
 
@@ -40,10 +40,16 @@ function swipeIndexForPath(pathname: string): number {
   return -1;
 }
 
-function CenterHeartButton({ onNotify }: { onNotify: (msg: string, sticky?: boolean) => void }) {
+function CenterHeartButton({ onNotify }: { onNotify: (msg: string, sticky?: boolean, tone?: 'ok' | 'warn' | 'sending') => void }) {
   const scale = useRef(new Animated.Value(1)).current;
   const opacity = useRef(new Animated.Value(1)).current;
+  const [heartFailed, setHeartFailed] = useState(false);
   const busyRef = useRef(false);
+  const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => () => {
+    if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
+  }, []);
 
   const onPress = async () => {
     if (busyRef.current) return;
@@ -59,6 +65,7 @@ function CenterHeartButton({ onNotify }: { onNotify: (msg: string, sticky?: bool
       return;
     }
     busyRef.current = true;
+    setHeartFailed(false);
     const pulse = Animated.loop(
       Animated.sequence([
         Animated.timing(opacity, { toValue: 0.45, duration: 380, useNativeDriver: true }),
@@ -66,16 +73,27 @@ function CenterHeartButton({ onNotify }: { onNotify: (msg: string, sticky?: bool
       ]),
     );
     pulse.start();
-    onNotify('Sending…', true);
+    onNotify('Sending…', true, 'sending');
     try {
       const { delivery } = await sendHeartbeat('thinking_of_you');
       const verdict = describeHeartbeatDelivery('Thinking of you', cached.partnerName, delivery);
-      if (verdict.delivered) successHaptic();
-      else warningHaptic();
-      onNotify(verdict.message);
+      if (verdict.delivered) {
+        successHaptic();
+        setHeartFailed(false);
+        onNotify(verdict.message, false, 'ok');
+      } else {
+        errorHaptic();
+        setHeartFailed(true);
+        if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
+        resetTimerRef.current = setTimeout(() => setHeartFailed(false), 2400);
+        onNotify(verdict.message, false, 'warn');
+      }
     } catch (error) {
-      warningHaptic();
-      onNotify(`Not sent · check connection`);
+      errorHaptic();
+      setHeartFailed(true);
+      if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
+      resetTimerRef.current = setTimeout(() => setHeartFailed(false), 2400);
+      onNotify(`Not sent · check connection`, false, 'warn');
       Alert.alert('Could not send', error instanceof Error ? error.message : 'Please try again.');
     } finally {
       pulse.stop();
@@ -92,7 +110,7 @@ function CenterHeartButton({ onNotify }: { onNotify: (msg: string, sticky?: bool
         onPress={() => void onPress()}
         style={styles.centerButton}
       >
-        <NavIcon name="heart" size={30} color={colors.accent} active />
+        <NavIcon name="heart" size={30} color={heartFailed ? colors.dangerText : colors.accent} active />
       </Pressable>
     </Animated.View>
   );
@@ -117,6 +135,7 @@ function FloatingTabBar({
   const { width, height } = useWindowDimensions();
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [toastTone, setToastTone] = useState<'ok' | 'warn' | 'sending'>('ok');
   const toastOpacity = useRef(new Animated.Value(0)).current;
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -132,7 +151,7 @@ function FloatingTabBar({
     };
   }, []);
 
-  const showToast = (message: string, sticky = false) => {
+  const showToast = (message: string, sticky = false, tone: 'ok' | 'warn' | 'sending' = 'ok') => {
     if (toastTimer.current) { clearTimeout(toastTimer.current); toastTimer.current = null; }
     if (!message) {
       Animated.timing(toastOpacity, { toValue: 0, duration: 150, useNativeDriver: true }).start(({ finished }) => {
@@ -140,6 +159,7 @@ function FloatingTabBar({
       });
       return;
     }
+    setToastTone(tone);
     setToast(message);
     Animated.timing(toastOpacity, { toValue: 1, duration: 140, useNativeDriver: true }).start();
     if (!sticky) {
@@ -147,7 +167,7 @@ function FloatingTabBar({
         Animated.timing(toastOpacity, { toValue: 0, duration: 200, useNativeDriver: true }).start(({ finished }) => {
           if (finished) setToast(null);
         });
-      }, 1800);
+      }, 2400);
     }
   };
 
@@ -166,8 +186,21 @@ function FloatingTabBar({
       {!keyboardOpen ? (
       <View style={[styles.floatingWrap, { bottom: bottomOffset }]} pointerEvents="box-none">
       {toast ? (
-        <Animated.View pointerEvents="none" style={[styles.toastPill, { opacity: toastOpacity }]}>
-          <View style={styles.toastDot} />
+        <Animated.View
+          pointerEvents="none"
+          style={[
+            styles.toastPill,
+            toastTone === 'warn' && styles.toastPillWarn,
+            { opacity: toastOpacity },
+          ]}
+        >
+          <View
+            style={[
+              styles.toastDot,
+              toastTone === 'warn' && styles.toastDotWarn,
+              toastTone === 'sending' && styles.toastDotSending,
+            ]}
+          />
           <Text style={styles.toastText} numberOfLines={1}>{toast}</Text>
         </Animated.View>
       ) : null}
@@ -393,11 +426,21 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(45, 212, 191, 0.30)',
     overflow: 'hidden',
   },
+  toastPillWarn: {
+    backgroundColor: 'rgba(28, 12, 13, 0.96)',
+    borderColor: colors.dangerBorder,
+  },
   toastDot: {
     width: 6,
     height: 6,
     borderRadius: 3,
     backgroundColor: colors.accent,
+  },
+  toastDotWarn: {
+    backgroundColor: colors.dangerText,
+  },
+  toastDotSending: {
+    backgroundColor: colors.textMuted,
   },
   toastText: {
     fontFamily: fontFamily.medium,
