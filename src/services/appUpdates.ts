@@ -1,6 +1,7 @@
 import { Platform } from 'react-native';
 import Constants from 'expo-constants';
 import * as Updates from 'expo-updates';
+import { requireNativeModule } from 'expo';
 import { supabase } from '@/services/supabase';
 
 export type AppRelease = {
@@ -26,6 +27,57 @@ export type UpdateCheckResult = {
   error?: string;
 };
 
+type NativeVersionModule = {
+  getAppVersionCode?: () => Promise<number>;
+};
+
+// Known runtimeVersion fingerprint -> EAS Android versionCode map for builds
+// shipped before native `getAppVersionCode()` was added (so build 18 never
+// reports a false APK update when `Constants.nativeBuildVersion` is missing).
+const KNOWN_RUNTIME_BUILDS: Record<string, number> = {
+  b2ca13f1828d510f8554e35f176842c6fdad0266: 18,
+  c48f58800e62d58a14327c4ebd3862e5b7259c68: 16,
+  '6328aa39ff2e81ae78d862b697a163f3783c6176': 15,
+  ea8525acd24a55b8c38896ff1bf8b7bb3f48efa4: 14,
+  '6d8f1416526681d78a049c480d223add9db5f001': 13,
+};
+
+let nativeBuildCache: number | null = null;
+
+function readSyncBuildCode(): number {
+  if (nativeBuildCache && nativeBuildCache > 0) return nativeBuildCache;
+  const rawNative = Constants.nativeBuildVersion;
+  const parsedNative = rawNative ? Number.parseInt(rawNative, 10) : NaN;
+  if (Number.isFinite(parsedNative) && parsedNative > 1) return parsedNative;
+  const rt = Updates.isEnabled ? Updates.runtimeVersion : null;
+  if (typeof rt === 'string' && KNOWN_RUNTIME_BUILDS[rt]) {
+    return KNOWN_RUNTIME_BUILDS[rt];
+  }
+  const cfgCode = Constants.expoConfig?.android?.versionCode;
+  if (typeof cfgCode === 'number' && cfgCode > 1) return cfgCode;
+  return Number.isFinite(parsedNative) && parsedNative > 0 ? parsedNative : 0;
+}
+
+async function resolveTrueBuildCode(): Promise<number> {
+  if (Platform.OS === 'android') {
+    try {
+      const mod = requireNativeModule<NativeVersionModule>('NearUsWidget');
+      if (typeof mod?.getAppVersionCode === 'function') {
+        const code = await mod.getAppVersionCode();
+        if (typeof code === 'number' && code > 0) {
+          nativeBuildCache = code;
+          return code;
+        }
+      }
+    } catch {
+      // Older APK build without getAppVersionCode(); use sync fallbacks.
+    }
+  }
+  const syncCode = readSyncBuildCode();
+  if (syncCode > 0) nativeBuildCache = syncCode;
+  return syncCode;
+}
+
 export function getInstalledAppInfo(): {
   version: string;
   buildCode: number;
@@ -33,9 +85,7 @@ export function getInstalledAppInfo(): {
   label: string;
 } {
   const version = Constants.expoConfig?.version ?? '1.0.0';
-  const rawNativeBuild = Constants.nativeBuildVersion;
-  const parsedNative = rawNativeBuild ? Number.parseInt(rawNativeBuild, 10) : NaN;
-  const buildCode = Number.isFinite(parsedNative) && parsedNative > 0 ? parsedNative : 0;
+  const buildCode = readSyncBuildCode();
   const otaId = Updates.isEnabled && Updates.updateId ? Updates.updateId.slice(0, 8) : null;
   const parts = [`v${version}`];
   if (buildCode > 0) parts.push(`build ${buildCode}`);
@@ -54,7 +104,9 @@ export function getInstalledAppInfo(): {
  * 2. Latest published EAS OTA update (`expo-updates`) for instant JS updates
  */
 export async function checkForAppUpdates(): Promise<UpdateCheckResult> {
-  const info = getInstalledAppInfo();
+  const version = Constants.expoConfig?.version ?? '1.0.0';
+  const buildCode = await resolveTrueBuildCode();
+  const otaId = Updates.isEnabled && Updates.updateId ? Updates.updateId.slice(0, 8) : null;
   let apkUpdate: AppRelease | null = null;
   let latestApkVersion: string | null = null;
   let latestApkBuild: number | null = null;
@@ -90,7 +142,8 @@ export async function checkForAppUpdates(): Promise<UpdateCheckResult> {
         typeof data.apk_url === 'string' &&
         data.apk_url.startsWith('https://') &&
         typeof data.version_code === 'number' &&
-        data.version_code > info.buildCode
+        buildCode > 0 &&
+        data.version_code > buildCode
       ) {
         apkUpdate = data as AppRelease;
       }
@@ -113,11 +166,11 @@ export async function checkForAppUpdates(): Promise<UpdateCheckResult> {
   await Promise.all([apkTask, otaTask]);
 
   return {
-    installedVersion: info.version,
-    installedBuild: info.buildCode,
+    installedVersion: version,
+    installedBuild: buildCode,
     latestApkVersion,
     latestApkBuild,
-    otaId: info.otaId,
+    otaId,
     apkUpdate,
     otaAvailable,
     otaChecked,

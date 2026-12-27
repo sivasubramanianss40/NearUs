@@ -282,6 +282,21 @@ class NearUsWidgetModule : Module() {
       synchronized(this) { stopCallRingLocked(context) }
     }
 
+    AsyncFunction("getAppVersionCode") {
+      val context = appContext.reactContext?.applicationContext ?: return@AsyncFunction 0
+      return@AsyncFunction try {
+        val info = context.packageManager.getPackageInfo(context.packageName, 0)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+          info.longVersionCode.toInt()
+        } else {
+          @Suppress("DEPRECATION")
+          info.versionCode
+        }
+      } catch (_: Throwable) {
+        0
+      }
+    }
+
     AsyncFunction("isDndBypassGranted") {
       val context = appContext.reactContext?.applicationContext ?: return@AsyncFunction false
       if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return@AsyncFunction true
