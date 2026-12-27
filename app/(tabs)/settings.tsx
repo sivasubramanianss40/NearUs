@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
-import { KeyboardAvoidingView, Modal, Platform, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { KeyboardAvoidingView, Linking, Modal, Platform, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { router, useFocusEffect } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as SecureStore from 'expo-secure-store';
@@ -27,6 +27,8 @@ import {
 } from '@/services/quickBar';
 import { getShakeSosEnabled, isBatteryUnrestricted, openVendorAutostartSettings, requestUnrestrictedBattery, setShakeSosEnabled } from '@/services/shakeSos';
 import { getKeepScreenOnEnabled, setKeepScreenOnEnabled } from '@/services/keepAwake';
+import { checkForAppUpdates, downloadAndReloadOta, getInstalledAppInfo } from '@/services/appUpdates';
+import { loadCloudAppSettings, saveCloudAppSettings } from '@/services/cloudSettings';
 import { EmergencySetupModal } from '@/components/EmergencySetupModal';
 import { stopBackgroundLocationUpdates } from '@/services/backgroundLocation';
 import {
@@ -118,6 +120,8 @@ export default function SettingsScreen() {
   const [shakeSosOn, setShakeSosOn] = useState(true);
   const [keepScreenOn, setKeepScreenOn] = useState(true);
   const [batteryUnrestricted, setBatteryUnrestricted] = useState<boolean | null>(null);
+  const [updateBusy, setUpdateBusy] = useState(false);
+  const [updateNote, setUpdateNote] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -172,7 +176,7 @@ export default function SettingsScreen() {
       setUserEmail(user.email ?? null);
       setCurrentDeviceId(localSessionId);
 
-      const [prefResult, contactResult, deviceResult, logRows, historyRows, loadedLivePrefs, pairRes] = await Promise.all([
+      const [prefResult, contactResult, deviceResult, logRows, historyRows, loadedLivePrefs, pairRes, cloudSettings] = await Promise.all([
         supabase.from('notification_preferences').select('heartbeat_enabled,emergency_enabled,quiet_hours_enabled,quiet_hours_start,quiet_hours_end,timezone').eq('user_id', user.id).maybeSingle(),
         supabase.from('emergency_contacts').select('id,contact_name,contact_phone,priority').eq('user_id', user.id).order('priority'),
         supabase.from('device_sessions').select('id,device_label,last_seen_at,revoked_at').eq('user_id', user.id).is('revoked_at', null).order('last_seen_at', { ascending: false }),
@@ -180,7 +184,40 @@ export default function SettingsScreen() {
         loadPairingHistory().catch(() => [] as PairingHistoryRow[]),
         loadMyLiveCheckinPreferences(user.id).catch(() => defaultLiveCheckinPreferences),
         loadPairing(user.id).catch(() => null),
+        loadCloudAppSettings(user.id).catch(() => null),
       ]);
+      if (cloudSettings) {
+        if (typeof cloudSettings.keep_screen_on === 'boolean') {
+          setKeepScreenOn(cloudSettings.keep_screen_on);
+          void setKeepScreenOnEnabled(cloudSettings.keep_screen_on).catch(() => undefined);
+        }
+        if (typeof cloudSettings.shake_sos_enabled === 'boolean') {
+          setShakeSosOn(cloudSettings.shake_sos_enabled);
+          void setShakeSosEnabled(cloudSettings.shake_sos_enabled).catch(() => undefined);
+        }
+        if (typeof cloudSettings.widget_details === 'boolean') {
+          setWidgetDetails(cloudSettings.widget_details);
+          void setWidgetDetailsEnabled(cloudSettings.widget_details).catch(() => undefined);
+        }
+        if (typeof cloudSettings.quick_bar_enabled === 'boolean') {
+          setQuickBarOn(cloudSettings.quick_bar_enabled);
+          void setQuickBarEnabled(cloudSettings.quick_bar_enabled).catch(() => undefined);
+        }
+      } else {
+        // Seed cloud backup once with this device's current toggles so future reinstalls restore them.
+        const [curQuick, curShake, curAwake, curWidget] = await Promise.all([
+          getQuickBarEnabled().catch(() => false),
+          getShakeSosEnabled().catch(() => true),
+          getKeepScreenOnEnabled().catch(() => true),
+          getWidgetDetailsEnabled().catch(() => false),
+        ]);
+        void saveCloudAppSettings(user.id, {
+          quick_bar_enabled: curQuick,
+          shake_sos_enabled: curShake,
+          keep_screen_on: curAwake,
+          widget_details: curWidget,
+        });
+      }
       if (pairRes?.pairing?.id) {
         setCoupleId(pairRes.pairing.id);
         const existingKey = await getCoupleE2EEKey(pairRes.pairing.id).catch(() => null);
@@ -288,12 +325,14 @@ export default function SettingsScreen() {
     tapHaptic();
     setKeepScreenOn(enabled);
     await setKeepScreenOnEnabled(enabled);
+    if (userId) void saveCloudAppSettings(userId, { keep_screen_on: enabled });
   }
 
   async function toggleShakeSos(enabled: boolean) {
     tapHaptic();
     setShakeSosOn(enabled);
     await setShakeSosEnabled(enabled);
+    if (userId) void saveCloudAppSettings(userId, { shake_sos_enabled: enabled });
   }
 
   async function toggleQuickBar(enabled: boolean) {
@@ -309,6 +348,7 @@ export default function SettingsScreen() {
         Alert.alert('Quick bar unavailable', res.reason ?? 'Could not update the notification bar.');
       } else {
         successHaptic();
+        if (userId) void saveCloudAppSettings(userId, { quick_bar_enabled: enabled });
       }
     } catch (error) {
       setQuickBarOn(prev);
@@ -323,11 +363,89 @@ export default function SettingsScreen() {
     const previous = widgetDetails;
     setWidgetDetails(enabled);
     setWidgetBusy(true);
-    try { await setWidgetDetailsEnabled(enabled); }
+    try {
+      await setWidgetDetailsEnabled(enabled);
+      if (userId) void saveCloudAppSettings(userId, { widget_details: enabled });
+    }
     catch (error) {
       setWidgetDetails(previous);
       Alert.alert('Could not update widget', error instanceof Error ? error.message : 'Please try again.');
     } finally { setWidgetBusy(false); }
+  }
+
+  async function handleCheckUpdates() {
+    if (updateBusy) return;
+    tapHaptic();
+    setUpdateBusy(true);
+    setUpdateNote('Checking…');
+    try {
+      const res = await checkForAppUpdates();
+      if (res.apkUpdate) {
+        const apk = res.apkUpdate;
+        setUpdateNote(`New build v${apk.version_name} (build ${apk.version_code}) available`);
+        successHaptic();
+        Alert.alert(
+          `Update available · v${apk.version_name}`,
+          `${apk.release_notes ? `${apk.release_notes}\n\n` : ''}Downloads the new APK and installs right over NearUs — keeping all your data, login, and settings intact.`,
+          [
+            { text: 'Later', style: 'cancel' },
+            {
+              text: 'Download & install',
+              onPress: () => { void Linking.openURL(apk.apk_url); },
+            },
+          ],
+        );
+        return;
+      }
+      if (res.otaAvailable) {
+        setUpdateNote('Quick update available');
+        successHaptic();
+        Alert.alert(
+          'Update ready to install',
+          'A new NearUs update is ready. Download and restart now? All your settings and data stay intact.',
+          [
+            { text: 'Later', style: 'cancel' },
+            {
+              text: 'Download & restart',
+              onPress: () => {
+                setUpdateBusy(true);
+                setUpdateNote('Downloading update…');
+                void downloadAndReloadOta()
+                  .then((r) => {
+                    if (!r.reloaded && r.message) {
+                      setUpdateNote(r.message);
+                      Alert.alert('Update status', r.message);
+                    }
+                  })
+                  .catch((err) => {
+                    const msg = err instanceof Error ? err.message : 'Could not download update.';
+                    setUpdateNote(msg);
+                    Alert.alert('Update failed', msg);
+                  })
+                  .finally(() => setUpdateBusy(false));
+              },
+            },
+          ],
+        );
+        return;
+      }
+      if (!res.otaChecked && !res.apkChecked) {
+        const msg = res.error ?? 'Update checking is unavailable in Expo Go. Use your installed APK.';
+        setUpdateNote(msg);
+        Alert.alert('Update check unavailable', msg);
+        return;
+      }
+      const info = getInstalledAppInfo();
+      setUpdateNote(`Up to date · ${info.label}`);
+      successHaptic();
+      Alert.alert('You’re up to date', `NearUs ${info.label} is the latest version.`);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Could not check for updates.';
+      setUpdateNote(msg);
+      Alert.alert('Update check failed', msg);
+    } finally {
+      setUpdateBusy(false);
+    }
   }
 
   async function savePreferences(next: Preferences) {
@@ -1074,6 +1192,30 @@ export default function SettingsScreen() {
                     label={e2eeActive ? 'ON' : 'OFF'}
                     tone={e2eeActive ? 'accent' : 'neutral'}
                   />
+                  <Ionicons name="chevron-forward" size={16} color={colors.textSubtle} />
+                </Pressable>
+
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={updateBusy}
+                  onPress={() => void handleCheckUpdates()}
+                  style={styles.navRow}
+                >
+                  <View style={[styles.iconBox, styles.iconBoxTeal]}>
+                    <Ionicons
+                      name={updateBusy ? 'sync-outline' : 'cloud-download-outline'}
+                      size={16}
+                      color={colors.accent}
+                    />
+                  </View>
+                  <View style={styles.flex}>
+                    <Text style={styles.rowTitle}>
+                      {updateBusy ? 'Checking for updates…' : 'Check for updates'}
+                    </Text>
+                    <Text style={styles.rowSub} numberOfLines={1}>
+                      {updateNote ?? getInstalledAppInfo().label}
+                    </Text>
+                  </View>
                   <Ionicons name="chevron-forward" size={16} color={colors.textSubtle} />
                 </Pressable>
 
