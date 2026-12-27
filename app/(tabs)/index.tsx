@@ -1142,7 +1142,6 @@ export default function HomeScreen() {
           {QUICK_ORBS.map((item) => {
             const isSending = sendingType === item.type;
             const isSent = sentType === item.type;
-            const isFailed = failedType === item.type;
             const dimmed = sendingType !== null && !isSending;
             return (
               <ScalePressable
@@ -1161,14 +1160,11 @@ export default function HomeScreen() {
                     item.type === 'thinking_of_you' && styles.orbPrimary,
                     isSending && styles.orbSending,
                     isSent && styles.orbSent,
-                    isFailed && styles.orbFailed,
                   ]}
                 >
                   {isSending ? <OrbProgressRing size={orbSize} /> : null}
                   {isSent ? (
                     <Ionicons name="checkmark" size={Math.round(orbSize * 0.46)} color={colors.accent} />
-                  ) : isFailed ? (
-                    <Ionicons name="close" size={Math.round(orbSize * 0.46)} color={colors.dangerText} />
                   ) : (
                     <AffectionIcon
                       type={item.type}
@@ -1178,14 +1174,10 @@ export default function HomeScreen() {
                   )}
                 </View>
                 <Text
-                  style={[
-                    styles.orbLabel,
-                    (isSending || isSent) && styles.orbLabelActive,
-                    isFailed && styles.orbLabelFailed,
-                  ]}
+                  style={[styles.orbLabel, (isSending || isSent) && styles.orbLabelActive]}
                   numberOfLines={2}
                 >
-                  {isSending ? 'Sending…' : isSent ? 'Sent' : isFailed ? 'Not sent' : item.label}
+                  {isSending ? 'Sending…' : isSent ? 'Sent' : item.label}
                 </Text>
               </ScalePressable>
             );

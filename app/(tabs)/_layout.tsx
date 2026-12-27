@@ -110,7 +110,7 @@ function CenterHeartButton({ onNotify }: { onNotify: (msg: string, sticky?: bool
         onPress={() => void onPress()}
         style={styles.centerButton}
       >
-        <NavIcon name="heart" size={30} color={heartFailed ? colors.dangerText : colors.accent} active />
+        <NavIcon name="heart" size={30} color={colors.accent} active />
       </Pressable>
     </Animated.View>
   );
