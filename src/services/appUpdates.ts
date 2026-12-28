@@ -253,7 +253,6 @@ export async function notifyIfNewBuildAvailable(): Promise<boolean> {
 
   await markBuildUpdateNotified(release.version_code);
   const discreet = isProtectMyLoveEnabledSync();
-  const note = release.release_notes?.trim() ? ` ${release.release_notes.trim().slice(0, 140)}` : '';
   await Notifications.scheduleNotificationAsync({
     content: discreet
       ? {
@@ -264,7 +263,7 @@ export async function notifyIfNewBuildAvailable(): Promise<boolean> {
         }
       : {
           title: 'Update available',
-          body: `NearUs v${release.version_name} (build ${release.version_code}) is ready to install.${note}`,
+          body: 'Updates available, go and check in Settings.',
           sound: false,
           data: {
             kind: 'app_update',

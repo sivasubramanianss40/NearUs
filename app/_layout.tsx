@@ -69,10 +69,6 @@ Notifications.setNotificationHandler({
     const isMemoryOrDate = kind === 'heartbeat' && /^["“]?(Special date added|New memory added|New photo memory added)/i.test(bodyText);
     const isSilent =
       kind === 'app_update' ||
-      kind === 'location_request' ||
-      kind === 'bedtime_alert' ||
-      kind === 'bedtime_need_partner' ||
-      kind === 'safety_yes' ||
       kind === 'discreet' ||
       isMemoryOrDate;
     return {
@@ -538,7 +534,7 @@ export default function RootLayout() {
     let checking = false;
     let lastCheckAt = 0;
     const checkBuildUpdate = async () => {
-      if (!active || checking || Date.now() - lastCheckAt < 5 * 60 * 1000) return;
+      if (!active || checking || Date.now() - lastCheckAt < 2 * 60 * 1000) return;
       checking = true;
       lastCheckAt = Date.now();
       try {
@@ -555,7 +551,7 @@ export default function RootLayout() {
     });
     const interval = setInterval(() => {
       if (AppState.currentState === 'active') void checkBuildUpdate();
-    }, 5 * 60 * 1000);
+    }, 2 * 60 * 1000);
     return () => {
       active = false;
       appSub.remove();
