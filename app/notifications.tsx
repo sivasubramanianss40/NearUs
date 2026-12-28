@@ -17,6 +17,11 @@ import { Alert } from '@/services/alert';
 
 export const NOTIF_LAST_SEEN_KEY = (uid: string) => `nearus.notifications.last-seen.${uid}`;
 const NOTIF_CACHE_KEY = (uid: string) => `nearus.cache.notifications.${uid}`;
+const INITIAL_VISIBLE_COUNT = 16;
+
+// Module-level snapshot so re-opening Activity paints instantaneously on Frame 0
+// with zero skeleton flash and zero AsyncStorage wait.
+let memoryFeedCache: (CachedFeed & { lastSeenMs?: number }) | null = null;
 
 type FilterKey = 'all' | 'moments' | 'safety';
 
@@ -220,17 +225,20 @@ const FeedRow = memo(function FeedRow({
 
 export default function NotificationsScreen() {
   const insets = useSafeAreaInsets();
-  const [partnerId, setPartnerId] = useState<string | null>(null);
-  const [partnerName, setPartnerName] = useState('Your partner');
-  const [coupleId, setCoupleId] = useState<string | null>(null);
+  const [partnerId, setPartnerId] = useState<string | null>(() => memoryFeedCache?.partnerId ?? null);
+  const [partnerName, setPartnerName] = useState(() => memoryFeedCache?.partnerName || 'Your partner');
+  const [coupleId, setCoupleId] = useState<string | null>(() => memoryFeedCache?.coupleId ?? null);
   const [filter, setFilter] = useState<FilterKey>('all');
-  const [heartbeats, setHeartbeats] = useState<HeartbeatEvent[]>([]);
-  const [emergencies, setEmergencies] = useState<EmergencySession[]>([]);
-  const [calls, setCalls] = useState<CallSession[]>([]);
-  const [lastSeenMs, setLastSeenMs] = useState<number>(0);
-  const [ready, setReady] = useState(false);
+  const [heartbeats, setHeartbeats] = useState<HeartbeatEvent[]>(() => memoryFeedCache?.heartbeats ?? []);
+  const [emergencies, setEmergencies] = useState<EmergencySession[]>(() => memoryFeedCache?.emergencies ?? []);
+  const [calls, setCalls] = useState<CallSession[]>(() => memoryFeedCache?.calls ?? []);
+  const [lastSeenMs, setLastSeenMs] = useState<number>(() => memoryFeedCache?.lastSeenMs ?? 0);
+  const [visibleCount, setVisibleCount] = useState(INITIAL_VISIBLE_COUNT);
+  const [ready, setReady] = useState(() => memoryFeedCache !== null);
   const [refreshing, setRefreshing] = useState(false);
   const [replyingId, setReplyingId] = useState<string | null>(null);
+  const partnerNameRef = useRef(partnerName);
+  partnerNameRef.current = partnerName;
   const markedReadRef = useRef(false);
   const mountedRef = useRef(true);
 
@@ -288,7 +296,7 @@ export default function NotificationsScreen() {
 
       if (!mountedRef.current) return;
 
-      const nextName = profileRes.data?.display_name ?? partnerName;
+      const nextName = profileRes.data?.display_name ?? partnerNameRef.current;
       const nextEmergencies = (!emRes.error && Array.isArray(emRes.data))
         ? (emRes.data as EmergencySession[])
         : [];
@@ -309,6 +317,7 @@ export default function NotificationsScreen() {
         emergencies: nextEmergencies,
         calls: callRows,
       };
+      memoryFeedCache = { ...snapshot, lastSeenMs: memoryFeedCache?.lastSeenMs ?? 0 };
       void AsyncStorage.setItem(NOTIF_CACHE_KEY(user.id), JSON.stringify(snapshot)).catch(() => undefined);
 
       if (shouldMarkRead || !markedReadRef.current) {
@@ -317,7 +326,7 @@ export default function NotificationsScreen() {
     } finally {
       if (mountedRef.current) setRefreshing(false);
     }
-  }, [markAllRead, partnerName]);
+  }, [markAllRead]);
 
   // Instant Frame-1 hydration from local snapshot; defer live Supabase sync until transition settles.
   useEffect(() => {
@@ -343,6 +352,7 @@ export default function NotificationsScreen() {
       if (rawFeed) {
         try {
           const feed = JSON.parse(rawFeed) as CachedFeed;
+          memoryFeedCache = { ...feed, lastSeenMs: savedSeen ? new Date(savedSeen).getTime() || 0 : 0 };
           setCoupleId(feed.coupleId);
           setPartnerId(feed.partnerId);
           if (feed.partnerName) setPartnerName(feed.partnerName);
@@ -428,12 +438,23 @@ export default function NotificationsScreen() {
     return allItems;
   }, [allItems, filter]);
 
+  const visibleItems = useMemo(() => items.slice(0, visibleCount), [items, visibleCount]);
+
   const handleHugBack = useCallback(async (itemId: string) => {
     if (replyingId) return;
     tapHaptic();
     setReplyingId(itemId);
     try {
-      await sendHeartbeat('hug');
+      const target = items.find((i) => i.id === itemId);
+      const replyContext = target?.kind === 'heartbeat'
+        ? {
+            replyToKind: target.event.event_type,
+            replyToPreview: target.event.event_type === 'custom' && target.event.message
+              ? target.event.message.slice(0, 60)
+              : undefined,
+          }
+        : undefined;
+      await sendHeartbeat('hug', undefined, replyContext);
       successHaptic();
       void refresh(false);
     } catch (error) {
@@ -441,7 +462,7 @@ export default function NotificationsScreen() {
     } finally {
       setReplyingId(null);
     }
-  }, [replyingId, refresh]);
+  }, [items, replyingId, refresh]);
 
   const handleOpenEmergency = useCallback(() => {
     tapHaptic();
@@ -561,12 +582,12 @@ export default function NotificationsScreen() {
           </View>
         ) : (
           <View style={styles.feedCard}>
-            {items.map((item, idx) => (
+            {visibleItems.map((item, idx) => (
               <FeedRow
                 key={item.id}
                 item={item}
                 firstName={firstName}
-                isLast={idx === items.length - 1}
+                isLast={idx === visibleItems.length - 1 && items.length <= visibleCount}
                 isUnread={item.fromPartner && lastSeenMs > 0 && item.ts > lastSeenMs}
                 replying={replyingId === item.id}
                 onHugBack={handleHugBack}
@@ -574,6 +595,20 @@ export default function NotificationsScreen() {
                 onOpenConnect={handleOpenConnect}
               />
             ))}
+            {items.length > visibleCount ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  tapHaptic();
+                  setVisibleCount((n) => n + 20);
+                }}
+                style={styles.loadMoreRow}
+              >
+                <Text style={styles.loadMoreText}>
+                  Show {Math.min(20, items.length - visibleCount)} more
+                </Text>
+              </Pressable>
+            ) : null}
           </View>
         )}
 
@@ -825,6 +860,17 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
 
+  loadMoreRow: {
+    paddingVertical: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  loadMoreText: {
+    fontFamily: fontFamily.medium,
+    color: colors.accent,
+    fontSize: 13.5,
+    fontWeight: '600',
+  },
   footerLink: {
     flexDirection: 'row',
     alignItems: 'center',

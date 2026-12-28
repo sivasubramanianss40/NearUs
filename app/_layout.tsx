@@ -515,7 +515,7 @@ export default function RootLayout() {
           <Stack.Screen name="(auth)" />
           <Stack.Screen name="(tabs)" options={{ animation: 'none', freezeOnBlur: false }} />
           <Stack.Screen name="meetup" options={{ animation: 'fade', contentStyle: { backgroundColor: colors.background } }} />
-          <Stack.Screen name="notifications" options={{ animation: 'fade', contentStyle: { backgroundColor: colors.background } }} />
+          <Stack.Screen name="notifications" options={{ animation: 'none', contentStyle: { backgroundColor: colors.background } }} />
           <Stack.Screen name="join" options={{ animation: 'fade' }} />
           <Stack.Screen
             name="widget-heartbeat"
