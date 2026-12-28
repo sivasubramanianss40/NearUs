@@ -4,11 +4,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import {
   LiveKitRoom,
+  RNE2EEManager,
+  RNKeyProvider,
   VideoTrack,
   isTrackReference,
   useConnectionState,
   useLocalParticipant,
-  useRNE2EEManager,
   useRemoteParticipants,
   useTracks,
 } from '@livekit/react-native';
@@ -61,44 +62,69 @@ export function LiveKitCallView(props: LiveKitCallViewProps) {
 }
 
 /**
- * Mounted only when the couple has enabled E2EE so `useRNE2EEManager` obeys Rules of Hooks
- * and ensures the native WebRTC AES-GCM key is loaded before connecting to LiveKit.
+ * Mounted only when the couple has enabled E2EE so the native WebRTC AES-GCM
+ * key is applied exactly ONCE before LiveKitRoom even mounts (avoiding the
+ * duplicate setSharedKey race and connect=false -> disconnect -> connect cycle).
  */
 function EncryptedLiveKitRoom(props: LiveKitCallViewProps & { e2eeKey: string }) {
-  const { keyProvider, e2eeManager } = useRNE2EEManager({ sharedKey: props.e2eeKey });
+  const [e2eeState] = useState(() => {
+    const keyProvider = new RNKeyProvider({});
+    const e2eeManager = new RNE2EEManager(keyProvider, false);
+    return { keyProvider, e2eeManager };
+  });
   const [keyReady, setKeyReady] = useState(false);
-  const appliedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     let active = true;
-    if (appliedKeyRef.current === props.e2eeKey) {
-      setKeyReady(true);
-      return;
-    }
-    void keyProvider
+    void e2eeState.keyProvider
       .setSharedKey(props.e2eeKey)
       .then(() => {
-        appliedKeyRef.current = props.e2eeKey;
         if (active) setKeyReady(true);
       })
-      .catch(() => {
-        appliedKeyRef.current = props.e2eeKey;
-        if (active) setKeyReady(true);
+      .catch((err: unknown) => {
+        if (active) {
+          props.onConnectionStatus(
+            'error',
+            err instanceof Error ? `E2EE setup failed: ${err.message}` : 'E2EE key setup failed.',
+          );
+          setKeyReady(true);
+        }
       });
     return () => {
       active = false;
     };
-  }, [keyProvider, props.e2eeKey]);
+  }, [e2eeState.keyProvider, props.e2eeKey]);
+
+  useEffect(() => {
+    return () => {
+      e2eeState.keyProvider.dispose();
+    };
+  }, [e2eeState.keyProvider]);
 
   const roomOptions = useMemo<RoomOptions>(
     () => ({
       ...BASE_ROOM_OPTIONS,
-      encryption: { e2eeManager },
+      encryption: { e2eeManager: e2eeState.e2eeManager },
     }),
-    [e2eeManager],
+    [e2eeState.e2eeManager],
   );
 
-  return <LiveKitRoomShell {...props} connect={keyReady} roomOptions={roomOptions} e2eeActive />;
+  if (!keyReady) {
+    return (
+      <View style={[StyleSheet.absoluteFill, styles.stageRoot]}>
+        <View style={styles.portraitStage}>
+          <Avatar uri={props.partnerPhoto} name={props.partnerName} size={106} accent borderWidth={0} />
+          <Text style={styles.nameText} numberOfLines={1}>{props.partnerName}</Text>
+          <View style={styles.hdPill}>
+            <Ionicons name="lock-closed" size={11} color={colors.accent} />
+            <Text style={styles.hdPillText}>Securing E2EE call…</Text>
+          </View>
+        </View>
+      </View>
+    );
+  }
+
+  return <LiveKitRoomShell {...props} connect roomOptions={roomOptions} e2eeActive />;
 }
 
 function LiveKitRoomShell({

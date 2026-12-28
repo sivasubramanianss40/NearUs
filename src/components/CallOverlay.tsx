@@ -1,5 +1,5 @@
 import { Component, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Linking, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, BackHandler, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CameraView, useCameraPermissions, useMicrophonePermissions } from 'expo-camera';
 import { Ionicons } from '@expo/vector-icons';
@@ -49,15 +49,15 @@ function getLiveKitViewComponent(): typeof LiveKitCallViewType | null {
 }
 
 class CallMediaErrorBoundary extends Component<
-  { children: ReactNode; onRecover: () => void },
+  { children: ReactNode; onRecover: (err?: Error) => void },
   { hasError: boolean }
 > {
   state = { hasError: false };
   static getDerivedStateFromError() {
     return { hasError: true };
   }
-  componentDidCatch() {
-    this.props.onRecover();
+  componentDidCatch(error: Error) {
+    this.props.onRecover(error);
   }
   render() {
     if (this.state.hasError) return null;
@@ -76,27 +76,25 @@ class CallOverlayErrorBoundary extends Component<
   render() {
     if (this.state.error) {
       return (
-        <Modal visible animationType="none" transparent={false} statusBarTranslucent onRequestClose={this.props.onClose}>
-          <View style={styles.root}>
-            <View style={styles.center}>
-              <View style={styles.emptyCard}>
-                <Ionicons name="alert-circle-outline" size={28} color={colors.dangerText} />
-                <Text style={styles.nameText}>Call screen interrupted</Text>
-                <Text style={styles.emptySub} numberOfLines={6}>
-                  {this.state.error.message || 'An unexpected error occurred in the call screen.'}
-                </Text>
-                <ScalePressable
-                  accessibilityRole="button"
-                  onPress={this.props.onClose}
-                  containerStyle={styles.fullWidth}
-                  style={styles.primaryBar}
-                >
-                  <Text style={styles.primaryBarText}>Close</Text>
-                </ScalePressable>
-              </View>
+        <View style={[styles.overlayWindow, styles.root]}>
+          <View style={styles.center}>
+            <View style={styles.emptyCard}>
+              <Ionicons name="alert-circle-outline" size={28} color={colors.dangerText} />
+              <Text style={styles.nameText}>Call screen interrupted</Text>
+              <Text style={styles.emptySub} numberOfLines={6}>
+                {this.state.error.message || 'An unexpected error occurred in the call screen.'}
+              </Text>
+              <ScalePressable
+                accessibilityRole="button"
+                onPress={this.props.onClose}
+                containerStyle={styles.fullWidth}
+                style={styles.primaryBar}
+              >
+                <Text style={styles.primaryBarText}>Close</Text>
+              </ScalePressable>
             </View>
           </View>
-        </Modal>
+        </View>
       );
     }
     return this.props.children;
@@ -143,9 +141,11 @@ function CallOverlayInner({ callId, initialFacing = 'front', onClose }: CallOver
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [closing, setClosing] = useState(false);
+  const [releasingRingingCam, setReleasingRingingCam] = useState(false);
 
   const connectStartedRef = useRef(false);
   const permsRequestedRef = useRef(false);
+  const permsPromiseRef = useRef<Promise<{ mic: boolean; cam: boolean }> | null>(null);
   const timeoutFiredRef = useRef(false);
   const leavingRef = useRef(false);
   const mountedRef = useRef(true);
@@ -163,9 +163,11 @@ function CallOverlayInner({ callId, initialFacing = 'front', onClose }: CallOver
   useEffect(() => {
     connectStartedRef.current = false;
     permsRequestedRef.current = false;
+    permsPromiseRef.current = null;
     timeoutFiredRef.current = false;
     leavingRef.current = false;
     setClosing(false);
+    setReleasingRingingCam(false);
     setLivekitSession(null);
     setE2eeKey(null);
     setElapsedSec(0);
@@ -294,32 +296,45 @@ function CallOverlayInner({ callId, initialFacing = 'front', onClose }: CallOver
     };
   }, [callId, pollingStatus]);
 
-  // Request microphone (and camera for video calls) right when call screen opens
-  const ensureCallPermissions = useCallback(async (isVideoCall: boolean): Promise<{ mic: boolean; cam: boolean }> => {
-    const mic = micPerm?.granted ? micPerm : await requestMicPerm();
-    setMicGranted(Boolean(mic.granted));
-    if (!mic.granted) {
-      setCamGranted(false);
-      setPermDenied('mic');
-      setMediaState('pending');
-      setMediaDetail('Microphone access is required for voice and video calls. Enable it in Settings.');
-      return { mic: false, cam: false };
-    }
-    if (isVideoCall) {
-      const cam = cameraPerm?.granted ? cameraPerm : await requestCameraPerm();
-      setCamGranted(Boolean(cam.granted));
-      if (!cam.granted) {
-        setCameraOn(false);
-        setPermDenied('camera');
-        setMediaState('pending');
-        setMediaDetail('Camera access is off. Voice works, or enable Camera in Settings for HD video.');
-        return { mic: true, cam: false };
+  // Request microphone (and camera for video calls) right when call screen opens.
+  // Reuses any in-flight promise so Android never receives two overlapping permission prompts.
+  const ensureCallPermissions = useCallback((isVideoCall: boolean): Promise<{ mic: boolean; cam: boolean }> => {
+    if (permsPromiseRef.current) return permsPromiseRef.current;
+    const job = (async () => {
+      const mic = micPerm?.granted ? micPerm : await requestMicPerm();
+      if (mountedRef.current) setMicGranted(Boolean(mic.granted));
+      if (!mic.granted) {
+        if (mountedRef.current) {
+          setCamGranted(false);
+          setPermDenied('mic');
+          setMediaState('pending');
+          setMediaDetail('Microphone access is required for voice and video calls. Enable it in Settings.');
+        }
+        return { mic: false, cam: false };
       }
-      setPermDenied(null);
-      return { mic: true, cam: true };
-    }
-    setPermDenied(null);
-    return { mic: true, cam: false };
+      if (isVideoCall) {
+        const cam = cameraPerm?.granted ? cameraPerm : await requestCameraPerm();
+        if (mountedRef.current) setCamGranted(Boolean(cam.granted));
+        if (!cam.granted) {
+          if (mountedRef.current) {
+            setCameraOn(false);
+            setPermDenied('camera');
+            setMediaState('pending');
+            setMediaDetail('Camera access is off. Voice works, or enable Camera in Settings for HD video.');
+          }
+          return { mic: true, cam: false };
+        }
+        if (mountedRef.current) setPermDenied(null);
+        return { mic: true, cam: true };
+      }
+      if (mountedRef.current) setPermDenied(null);
+      return { mic: true, cam: false };
+    })();
+    permsPromiseRef.current = job;
+    void job.finally(() => {
+      if (permsPromiseRef.current === job) permsPromiseRef.current = null;
+    });
+    return job;
   }, [micPerm, cameraPerm, requestMicPerm, requestCameraPerm]);
 
   ensurePermsRef.current = ensureCallPermissions;
@@ -411,6 +426,11 @@ function CallOverlayInner({ callId, initialFacing = 'front', onClose }: CallOver
         await ensurePermsRef.current(activeCallType === 'video');
       }
       try {
+        // Actually unmount any ringing CameraView preview FIRST so Android Camera2
+        // releases the hardware before LiveKit/WebRTC tries to open it.
+        if (isVideoCall && !isViewerRole && mountedRef.current) {
+          setReleasingRingingCam(true);
+        }
         const prefetched =
           prefetchedTokenRef.current?.callId === activeCallId
             ? prefetchedTokenRef.current.payload
@@ -418,8 +438,7 @@ function CallOverlayInner({ callId, initialFacing = 'front', onClose }: CallOver
         const [payload, coupleKey] = await Promise.all([
           prefetched ? Promise.resolve(prefetched) : requestLiveKitToken(activeCoupleId, activeCallId),
           getCoupleE2EEKey(activeCoupleId).catch(() => null),
-          // Give Android ~100ms to cleanly release any ringing CameraView preview before WebRTC opens it.
-          isVideoCall && !isViewerRole ? new Promise<void>((resolve) => setTimeout(resolve, 100)) : Promise.resolve(),
+          isVideoCall && !isViewerRole ? new Promise<void>((resolve) => setTimeout(resolve, 180)) : Promise.resolve(),
         ]);
         if (!mountedRef.current) return;
         const nativeReady = ensureLiveKitGlobals() && isLiveKitAvailable();
@@ -508,10 +527,14 @@ function CallOverlayInner({ callId, initialFacing = 'front', onClose }: CallOver
     setCameraFacing((f) => (f === 'front' ? 'back' : 'front'));
   }, []);
 
-  const handleRoomDisconnected = useCallback(() => {
+  const handleRoomDisconnected = useCallback((err?: Error) => {
     if (leavingRef.current || !mountedRef.current) return;
     setLivekitSession(null);
     void stopCallAudioSession();
+    if (err) {
+      setMediaState('pending');
+      setMediaDetail(`Media error: ${err.message || 'Live call view crashed.'}`);
+    }
   }, []);
 
   // Active call timer
@@ -648,9 +671,18 @@ function CallOverlayInner({ callId, initialFacing = 'front', onClose }: CallOver
   const liveKitActive = Boolean(!closing && call?.status === 'active' && livekitSession && isLiveKitAvailable());
   const LiveKitViewComponent = liveKitActive ? getLiveKitViewComponent() : null;
   const hasCamPermission = Boolean(cameraPerm?.granted || camGranted);
-  // Never turn on ringing camera preview for one-way check-ins (only after partner taps Allow & share).
-  const showRingingCamera = Boolean(!closing && !isOneWayCheckin && call?.status === 'ringing' && isVideo && cameraOn && hasCamPermission && !liveKitActive);
+  // Never turn on ringing camera preview for one-way check-ins or while releasing Camera2 for WebRTC.
+  const showRingingCamera = Boolean(!closing && !releasingRingingCam && !isOneWayCheckin && call?.status === 'ringing' && isVideo && cameraOn && hasCamPermission && !liveKitActive);
   const showActiveFallbackPip = Boolean(!closing && !isOneWayCheckin && call?.status === 'active' && isVideo && cameraOn && hasCamPermission && !liveKitActive);
+
+  // Intercept Android hardware back button while the call overlay is open.
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      leave(Boolean(liveKitActive || showRingingCamera || showActiveFallbackPip));
+      return true;
+    });
+    return () => sub.remove();
+  }, [leave, liveKitActive, showRingingCamera, showActiveFallbackPip]);
 
   const statusLabel = !call
     ? ''
@@ -685,22 +717,16 @@ function CallOverlayInner({ callId, initialFacing = 'front', onClose }: CallOver
                 : 'Call ended';
 
   return (
-    <Modal
-      visible
-      animationType="none"
-      transparent={false}
-      statusBarTranslucent
-      onRequestClose={() => leave(Boolean(liveKitActive || showRingingCamera || showActiveFallbackPip))}
+    <View
+      style={[
+        styles.overlayWindow,
+        styles.root,
+        {
+          paddingTop: Math.max(insets.top + 18, 28),
+          paddingBottom: Math.max(insets.bottom + 24, 34),
+        },
+      ]}
     >
-      <View
-        style={[
-          styles.root,
-          {
-            paddingTop: Math.max(insets.top + 18, 28),
-            paddingBottom: Math.max(insets.bottom + 24, 34),
-          },
-        ]}
-      >
       {/* LiveKit full-screen HD call / one-way camera check-in stage */}
       {liveKitActive && livekitSession && LiveKitViewComponent ? (
         <CallMediaErrorBoundary onRecover={handleRoomDisconnected}>
@@ -1063,12 +1089,16 @@ function CallOverlayInner({ callId, initialFacing = 'front', onClose }: CallOver
             )}
           </View>
       ) : null}
-      </View>
-    </Modal>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  overlayWindow: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 1200,
+    elevation: 1200,
+  },
   root: {
     flex: 1,
     backgroundColor: colors.background,

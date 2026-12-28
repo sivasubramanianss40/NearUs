@@ -5,7 +5,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { supabase, uniqueChannelName } from '@/services/supabase';
 import { answerCall, cameraFacingForType, declineCall, isAudioListenType, isCameraViewType, isOneWayCheckinType, loadIncomingRingingCall, type CallSession } from '@/services/calls';
-import { openCallOverlay } from '@/services/callOverlay';
+import { getActiveCallOverlay, openCallOverlay, subscribeCallOverlay } from '@/services/callOverlay';
 import { startCallRingtone, stopCallRingtone } from '@/services/callRingtone';
 import { isProtectMyLoveEnabledSync, subscribeProtectMyLove } from '@/services/protectMyLove';
 import { warningHaptic } from '@/services/haptics';
@@ -20,8 +20,10 @@ export function IncomingCallBanner() {
   const [callerName, setCallerName] = useState('Your partner');
   const [busy, setBusy] = useState(false);
   const [protectOn, setProtectOn] = useState(() => isProtectMyLoveEnabledSync());
+  const [overlayOpen, setOverlayOpen] = useState(() => Boolean(getActiveCallOverlay()));
 
   useEffect(() => subscribeProtectMyLove(setProtectOn), []);
+  useEffect(() => subscribeCallOverlay((active) => setOverlayOpen(Boolean(active))), []);
 
   useEffect(() => {
     if (!supabase) return;
@@ -76,7 +78,7 @@ export function IncomingCallBanner() {
   }, [userId]);
 
   useEffect(() => {
-    if (!incoming || protectOn) {
+    if (!incoming || protectOn || overlayOpen) {
       stopCallRingtone();
       return;
     }
@@ -91,9 +93,9 @@ export function IncomingCallBanner() {
     return () => {
       stopCallRingtone();
     };
-  }, [incoming?.id, incoming?.call_type, pathname, protectOn, slideY]);
+  }, [incoming?.id, incoming?.call_type, pathname, protectOn, overlayOpen, slideY]);
 
-  if (!incoming || protectOn || pathname.startsWith('/call/')) return null;
+  if (!incoming || protectOn || overlayOpen || pathname.startsWith('/call/')) return null;
 
   async function onAnswer() {
     if (!incoming || busy) return;
