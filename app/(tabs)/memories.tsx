@@ -378,7 +378,9 @@ export default function MemoriesScreen() {
     }
   }
 
-  const photoCount = items.filter((i) => i.media_path).length;
+  const imageMemories = items.filter((i) => Boolean(i.media_path));
+  const photoCount = imageMemories.length;
+  const dateOnlyCount = items.length - photoCount;
 
   return (
     <View style={styles.root}>
@@ -402,7 +404,11 @@ export default function MemoriesScreen() {
             <Text style={styles.subtitle}>
               {items.length === 0
                 ? 'Private timeline for you two'
-                : `${items.length} ${items.length === 1 ? 'moment' : 'moments'}${photoCount > 0 ? ` · ${photoCount} ${photoCount === 1 ? 'photo' : 'photos'}` : ''}`}
+                : photoCount > 0 && dateOnlyCount > 0
+                  ? `${photoCount} ${photoCount === 1 ? 'photo' : 'photos'} · ${dateOnlyCount} ${dateOnlyCount === 1 ? 'date' : 'dates'}`
+                  : photoCount > 0
+                    ? `${photoCount} ${photoCount === 1 ? 'photo' : 'photos'}`
+                    : `${dateOnlyCount} ${dateOnlyCount === 1 ? 'date' : 'dates'} saved`}
             </Text>
           </View>
           <View style={styles.headerActions}>
@@ -511,10 +517,10 @@ export default function MemoriesScreen() {
               ) : null}
             </View>
 
-            {/* Timeline Feed */}
-            {items.length ? (
+            {/* Timeline Feed (image-based memories only; date-only entries live in Upcoming Dates above) */}
+            {imageMemories.length ? (
               <View style={styles.feed}>
-                {items.map((item) => {
+                {imageMemories.map((item) => {
                   const isMine = item.uploaded_by === userId;
                   const uri = item.media_path ? urls[item.id] : undefined;
                   return (
