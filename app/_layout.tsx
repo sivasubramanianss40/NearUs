@@ -40,6 +40,7 @@ import {
 } from '@/services/protectMyLove';
 import { CalculatorDisguise } from '@/components/CalculatorDisguise';
 import { FirstOpenPermissionsModal } from '@/components/FirstOpenPermissionsModal';
+import { markBuildUpdateNotified, notifyIfNewBuildAvailable } from '@/services/appUpdates';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import * as Updates from 'expo-updates';
@@ -221,6 +222,7 @@ async function handleNotificationResponse(response: Notifications.NotificationRe
     return;
   }
   if (kind === 'emergency' || kind === 'safety_no') router.push('/emergency');
+  else if (kind === 'app_update') router.push('/(tabs)/settings');
   else if (kind === 'location_request') router.push('/(tabs)/orbit');
   else if (kind === 'call' && callId) openCallOverlay(callId);
   else if (kind === 'memory') router.push('/(tabs)/memories');
@@ -391,7 +393,13 @@ export default function RootLayout() {
       void handleNotificationResponse(response);
     });
     const receivedSub = Notifications.addNotificationReceivedListener((notification: Notifications.Notification) => {
-      const data = notification.request.content.data as { kind?: unknown; call_type?: unknown } | undefined;
+      const data = notification.request.content.data as { kind?: unknown; call_type?: unknown; version_code?: unknown } | undefined;
+      if (data?.kind === 'app_update') {
+        const parsedCode = Number.parseInt(String(data.version_code ?? ''), 10);
+        if (Number.isFinite(parsedCode) && parsedCode > 0) {
+          void markBuildUpdateNotified(parsedCode);
+        }
+      }
       if (
         !isProtectMyLoveEnabledSync() &&
         data?.kind === 'call' &&
@@ -509,6 +517,38 @@ export default function RootLayout() {
       clearInterval(interval);
     };
   }, []);
+
+  // Notify once per newly seeded APK build in `public.app_releases` when signed in.
+  useEffect(() => {
+    if (!sessionUserId) return;
+    let active = true;
+    let checking = false;
+    let lastCheckAt = 0;
+    const checkBuildUpdate = async () => {
+      if (!active || checking || Date.now() - lastCheckAt < 5 * 60 * 1000) return;
+      checking = true;
+      lastCheckAt = Date.now();
+      try {
+        await notifyIfNewBuildAvailable();
+      } catch {
+        // non-fatal
+      } finally {
+        checking = false;
+      }
+    };
+    void checkBuildUpdate();
+    const appSub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void checkBuildUpdate();
+    });
+    const interval = setInterval(() => {
+      if (AppState.currentState === 'active') void checkBuildUpdate();
+    }, 5 * 60 * 1000);
+    return () => {
+      active = false;
+      appSub.remove();
+      clearInterval(interval);
+    };
+  }, [sessionUserId]);
 
   return (
     <SafeAreaProvider style={{ flex: 1, backgroundColor: colors.background }}>

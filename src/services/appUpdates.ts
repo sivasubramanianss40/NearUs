@@ -1,8 +1,13 @@
 import { Platform } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from 'expo-constants';
+import * as Notifications from 'expo-notifications';
 import * as Updates from 'expo-updates';
 import { requireNativeModule } from 'expo';
+import { isProtectMyLoveEnabledSync } from '@/services/protectMyLove';
 import { supabase } from '@/services/supabase';
+
+const NOTIFIED_BUILD_KEY = 'nearus.updates.notified_build_v1';
 
 export type AppRelease = {
   id: string;
@@ -216,4 +221,59 @@ export async function checkForAppUpdates(): Promise<UpdateCheckResult> {
       reason: err instanceof Error ? err.message : 'Could not check for updates.',
     };
   }
+}
+
+export async function markBuildUpdateNotified(versionCode: number): Promise<void> {
+  if (!Number.isFinite(versionCode) || versionCode <= 0) return;
+  try {
+    const raw = await AsyncStorage.getItem(NOTIFIED_BUILD_KEY);
+    const prev = raw ? Number.parseInt(raw, 10) : 0;
+    if (!Number.isFinite(prev) || versionCode > prev) {
+      await AsyncStorage.setItem(NOTIFIED_BUILD_KEY, String(versionCode));
+    }
+  } catch {
+    // non-fatal
+  }
+}
+
+/**
+ * Checks `public.app_releases` and posts a single local "Update available"
+ * notification per newly seeded build (respects Protect my love masking).
+ */
+export async function notifyIfNewBuildAvailable(): Promise<boolean> {
+  const res = await checkForAppUpdates();
+  if (res.status !== 'update_available') return false;
+
+  const { release } = res;
+  const raw = await AsyncStorage.getItem(NOTIFIED_BUILD_KEY).catch(() => null);
+  const lastNotified = raw ? Number.parseInt(raw, 10) : 0;
+  if (Number.isFinite(lastNotified) && lastNotified >= release.version_code) {
+    return false;
+  }
+
+  await markBuildUpdateNotified(release.version_code);
+  const discreet = isProtectMyLoveEnabledSync();
+  const note = release.release_notes?.trim() ? ` ${release.release_notes.trim().slice(0, 140)}` : '';
+  await Notifications.scheduleNotificationAsync({
+    content: discreet
+      ? {
+          title: 'NearUs',
+          body: 'You got a notification from NearUs',
+          sound: 'default',
+          data: { kind: 'discreet' },
+        }
+      : {
+          title: 'Update available',
+          body: `NearUs v${release.version_name} (build ${release.version_code}) is ready to install.${note}`,
+          sound: 'nearus_moment.wav',
+          data: {
+            kind: 'app_update',
+            version_code: String(release.version_code),
+            version_name: release.version_name,
+            apk_url: release.apk_url,
+          },
+        },
+    trigger: null,
+  }).catch(() => undefined);
+  return true;
 }
