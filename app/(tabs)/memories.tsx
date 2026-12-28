@@ -93,12 +93,28 @@ export default function MemoriesScreen() {
         const raw = await AsyncStorage.getItem(MEMORIES_CACHE_KEY(cached.userId));
         if (raw && active) {
           const snap = JSON.parse(raw) as Partial<MemoriesSnapshot>;
+          const cid = snap.coupleId ?? cached.pairing?.id ?? null;
+          let nextHidden: string[] = [];
+          if (cid) {
+            const hiddenRaw = await AsyncStorage.getItem(HIDDEN_DATES_KEY(cid)).catch(() => null);
+            if (hiddenRaw) {
+              try {
+                const parsed = JSON.parse(hiddenRaw);
+                if (Array.isArray(parsed)) nextHidden = parsed.filter((v): v is string => typeof v === 'string');
+              } catch {
+                // ignore malformed cache
+              }
+            }
+          }
+          if (!active) return;
+          // Apply hiddenDates BEFORE/WITH cached items so hidden/deleted dates never flash back.
+          setHiddenDates(nextHidden);
           if (snap.coupleId !== undefined) setCoupleId(snap.coupleId);
           if (snap.pairedSince !== undefined) setPairedSince(snap.pairedSince);
           if (snap.partnerName) setPartnerName(snap.partnerName);
           if (Array.isArray(snap.items)) setItems(snap.items);
           if (snap.urls && typeof snap.urls === 'object') setUrls(snap.urls);
-          if (active) setLoading(false);
+          setLoading(false);
         }
       } catch {
         // Ignore cache read error.

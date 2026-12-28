@@ -128,13 +128,18 @@ export async function getMemoryUrl(path: string) {
 
 export async function deleteMemory(memory: Memory) {
   if (!supabase) throw new Error('Supabase is not configured.');
-  // Delete DB row first so a failed delete never leaves a metadata row pointing to a removed file.
-  const { error: rowError } = await supabase
+  // Delete DB row first and verify a row was actually removed (RLS can otherwise
+  // return error: null with 0 rows deleted, causing deleted dates to reappear on refresh).
+  const { data: deletedRows, error: rowError } = await supabase
     .from('memories')
     .delete()
     .eq('id', memory.id)
-    .eq('uploaded_by', memory.uploaded_by);
+    .eq('uploaded_by', memory.uploaded_by)
+    .select('id');
   if (rowError) throw rowError;
+  if (!deletedRows || deletedRows.length === 0) {
+    throw new Error('Could not delete from database. Make sure you created this entry.');
+  }
   if (memory.media_path) {
     invalidateSignedUrl('memories', memory.media_path);
     const { error: storageError } = await supabase.storage.from('memories').remove([memory.media_path]);
