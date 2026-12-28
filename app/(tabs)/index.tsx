@@ -47,7 +47,7 @@ import {
 } from '@/services/widget';
 import { daysSinceLastMet, defaultMeetupState, formatLastMetPrecise, loadMeetupState, type MeetupState } from '@/services/meetup';
 import { errorHaptic, successHaptic, tapHaptic, warningHaptic } from '@/services/haptics';
-import { distanceKm, formatDaysTogether, formatRelativeTime, isLocationStale } from '@/utils/format';
+import { daysUntilNextAnniversary, distanceKm, formatDaysTogether, formatRelativeTime, isLocationStale } from '@/utils/format';
 import { AffectionIcon, FocusInput, ModernButton, ModernRefreshScroll, NavIcon, NearUsLogo, PairingBond, ScalePressable } from '@/components/ui/UiBundle';
 import { Avatar } from '@/components/ui/Avatar';
 import { markBootReady } from '@/services/bootState';
@@ -63,6 +63,7 @@ import {
   getGreetingVeil,
   getLivingWhisper,
   isPartnerRecentlyActive,
+  type UpcomingEventHint,
 } from '@/utils/greeting';
 
 const CONNECT_ROUTE = '/(tabs)/connect' as unknown as Href;
@@ -155,6 +156,8 @@ export default function HomeScreen() {
   const [photoNat, setPhotoNat] = useState<{ w: number; h: number } | null>(null);
   const [heartbeats, setHeartbeats] = useState<HeartbeatEvent[]>([]);
   const [memoryCount, setMemoryCount] = useState(0);
+  const [photoCount, setPhotoCount] = useState(0);
+  const [nextUpcomingEvent, setNextUpcomingEvent] = useState<UpcomingEventHint | null>(null);
   const [memoryThumbs, setMemoryThumbs] = useState<string[]>([]);
   const [distKm, setDistKm] = useState<number | null>(null);
   const [partnerLastSeen, setPartnerLastSeen] = useState<string | null>(null);
@@ -309,6 +312,15 @@ export default function HomeScreen() {
       const lastSeen = other?.updated_at ?? null;
 
       const mediaItems = memRows.filter((m) => m.media_path).slice(0, 3);
+      const totalPhotos = memRows.filter((m) => Boolean(m.media_path)).length;
+      const upcoming = memRows
+        .filter((m) => !m.media_path && m.caption && m.memory_date)
+        .map((m) => ({
+          title: m.caption!.trim(),
+          days: daysUntilNextAnniversary(m.memory_date!),
+        }))
+        .filter((e): e is UpcomingEventHint => typeof e.days === 'number' && Number.isFinite(e.days) && e.days >= 0)
+        .sort((a, b) => a.days - b.days)[0] ?? null;
       const settledThumbs = await Promise.allSettled(mediaItems.map((m) => getMemoryUrl(m.media_path!)));
       const thumbs = settledThumbs
         .filter((r): r is PromiseFulfilledResult<string> => r.status === 'fulfilled')
@@ -331,6 +343,8 @@ export default function HomeScreen() {
       }
       setHeartbeats(recent);
       setMemoryCount(memRows.length);
+      setPhotoCount(totalPhotos);
+      setNextUpcomingEvent(upcoming);
       setMemoryThumbs(thumbs);
       setDistKm(computedDist);
       setPartnerLastSeen(lastSeen);
@@ -900,13 +914,19 @@ export default function HomeScreen() {
 
   const greetingVeil = getGreetingVeil(new Date().getHours());
   const livingWhisper = getLivingWhisper({
+    userId,
     partnerName,
     partnerId,
     latestHeartbeat: heartbeats[0] ?? null,
+    recentHeartbeats: heartbeats,
     distKm,
     currentlyTogether: meetupState.currentlyTogether,
     lastMetDays,
     pairedSince,
+    partnerLastSeen,
+    partnerProtectOn,
+    photoCount,
+    nextUpcomingEvent,
   });
   const partnerActive = isPartnerRecentlyActive(
     partnerId,
