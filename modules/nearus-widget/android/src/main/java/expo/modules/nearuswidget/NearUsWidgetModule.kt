@@ -5,6 +5,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.RingtoneManager
 import android.net.Uri
@@ -422,6 +424,50 @@ class NearUsWidgetModule : Module() {
           }
         } catch (_: Throwable) {}
       }
+      return@AsyncFunction Unit
+    }
+
+    AsyncFunction("setCallCommunicationDevice") { preferSpeaker: Boolean ->
+      val context = appContext.reactContext?.applicationContext ?: return@AsyncFunction false
+      return@AsyncFunction try {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@AsyncFunction false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+          val devices = am.availableCommunicationDevices
+          val preferred =
+            devices.firstOrNull {
+              it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES
+            }
+              ?: if (preferSpeaker) {
+                devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+              } else {
+                devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+              }
+              ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+          if (preferred != null) am.setCommunicationDevice(preferred) else false
+        } else {
+          @Suppress("DEPRECATION")
+          am.isSpeakerphoneOn = preferSpeaker
+          true
+        }
+      } catch (_: Throwable) {
+        false
+      }
+    }
+
+    AsyncFunction("clearCallCommunicationDevice") {
+      val context = appContext.reactContext?.applicationContext ?: return@AsyncFunction Unit
+      try {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@AsyncFunction Unit
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+          am.clearCommunicationDevice()
+        } else {
+          @Suppress("DEPRECATION")
+          am.isSpeakerphoneOn = false
+        }
+      } catch (_: Throwable) {}
       return@AsyncFunction Unit
     }
 
