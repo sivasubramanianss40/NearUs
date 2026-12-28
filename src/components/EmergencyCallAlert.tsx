@@ -246,7 +246,10 @@ export function EmergencyCallAlert() {
       const callId = await startCall('audio');
       setDismissedId(activeAlert.id);
       setActiveAlert(null);
-      openCallOverlay(callId);
+      // Let Android finish dismissing this Modal Dialog window before presenting CallOverlay.
+      requestAnimationFrame(() => {
+        openCallOverlay(callId);
+      });
     } catch {
       setDismissedId(activeAlert.id);
       router.push('/emergency');

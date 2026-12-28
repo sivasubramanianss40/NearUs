@@ -607,7 +607,14 @@ export default function EmergencyScreen() {
                     <ScalePressable
                       accessibilityRole="button"
                       disabled={busy}
-                      onPress={() => void startCall('audio').then((id) => openCallOverlay(id)).catch((e) => Alert.alert('Could not start call', e instanceof Error ? e.message : 'Please try again.'))}
+                      onPress={() => {
+                        if (busy) return;
+                        setBusy(true);
+                        void startCall('audio')
+                          .then((id) => openCallOverlay(id))
+                          .catch((e) => Alert.alert('Could not start call', e instanceof Error ? e.message : 'Please try again.'))
+                          .finally(() => setBusy(false));
+                      }}
                       containerStyle={styles.flex}
                       style={styles.neutralBtn}
                     >
@@ -617,7 +624,14 @@ export default function EmergencyScreen() {
                     <ScalePressable
                       accessibilityRole="button"
                       disabled={busy}
-                      onPress={() => void startCall('video').then((id) => openCallOverlay(id)).catch((e) => Alert.alert('Could not start call', e instanceof Error ? e.message : 'Please try again.'))}
+                      onPress={() => {
+                        if (busy) return;
+                        setBusy(true);
+                        void startCall('video')
+                          .then((id) => openCallOverlay(id))
+                          .catch((e) => Alert.alert('Could not start call', e instanceof Error ? e.message : 'Please try again.'))
+                          .finally(() => setBusy(false));
+                      }}
                       containerStyle={styles.flex}
                       style={styles.neutralBtn}
                     >

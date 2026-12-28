@@ -7,7 +7,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { supabase, uniqueChannelName } from '@/services/supabase';
 import { describeHeartbeatDelivery, loadPairing, sendHeartbeat } from '@/services/pairing';
 import { startCall, type CallType } from '@/services/calls';
-import { openCallOverlay } from '@/services/callOverlay';
+import { openCallOverlay, subscribeCallOverlay } from '@/services/callOverlay';
 import {
   defaultLiveCheckinPreferences,
   loadMutualLiveCheckinState,
@@ -158,6 +158,14 @@ export default function LiveScreen() {
       };
     }, [refresh]),
   );
+
+  // Also release local camera preview immediately if any call overlay opens
+  // while the user is on the Live tab (e.g. answering an incoming video call).
+  useEffect(() => {
+    return subscribeCallOverlay((active) => {
+      if (active) setPreviewOpen(false);
+    });
+  }, []);
 
   // Live-update mutual opt-in badges the instant either partner toggles Settings.
   useEffect(() => {
