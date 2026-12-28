@@ -110,6 +110,47 @@ object NearUsBackgroundSender {
     context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
   }
 
+  fun hasAuth(context: Context): Boolean {
+    val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    return prefs.getString(KEY_URL, "").orEmpty().isNotBlank() &&
+      prefs.getString(KEY_ANON, "").orEmpty().isNotBlank() &&
+      prefs.getString(KEY_TOKEN, "").orEmpty().isNotBlank()
+  }
+
+  suspend fun sendBedtimeAlert(context: Context, kind: String = "bedtime_alert"): SendResult {
+    val appCtx = context.applicationContext
+    val prefs = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    val baseUrl = prefs.getString(KEY_URL, "").orEmpty()
+    val anonKey = prefs.getString(KEY_ANON, "").orEmpty()
+    val token = prefs.getString(KEY_TOKEN, "").orEmpty()
+    if (baseUrl.isBlank() || anonKey.isBlank() || token.isBlank()) {
+      return SendResult(ResultStatus.UNAUTHORIZED, "Sign in required")
+    }
+    return withContext(Dispatchers.IO) {
+      try {
+        var activeToken = token
+        val body = JSONObject().put("kind", kind).toString()
+        var (code, resp) = request("POST", "$baseUrl/functions/v1/dispatch-notification", anonKey, activeToken, body)
+        if (code == 401 || code == 403) {
+          val refreshed = refreshAccessToken(appCtx, baseUrl, anonKey)
+          if (refreshed != null) {
+            activeToken = refreshed
+            val retryRes = request("POST", "$baseUrl/functions/v1/dispatch-notification", anonKey, activeToken, body)
+            code = retryRes.first
+            resp = retryRes.second
+          }
+        }
+        when {
+          code in 200..299 -> SendResult(ResultStatus.SUCCESS)
+          code == 401 || code == 403 -> SendResult(ResultStatus.UNAUTHORIZED, resp)
+          else -> SendResult(ResultStatus.ERROR, "HTTP $code")
+        }
+      } catch (e: Throwable) {
+        SendResult(ResultStatus.ERROR, e.message)
+      }
+    }
+  }
+
   fun partnerFirstName(context: Context): String {
     val fromAuth = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
       .getString(KEY_PARTNER, "").orEmpty().trim()

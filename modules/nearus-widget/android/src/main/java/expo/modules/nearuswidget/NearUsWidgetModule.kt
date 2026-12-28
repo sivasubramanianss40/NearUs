@@ -167,16 +167,22 @@ class NearUsWidgetModule : Module() {
         sendEvent("onShakeSos", mapOf("gForce" to gForce))
       }
       val context = appContext.reactContext?.applicationContext
-      if (context != null && NearUsShakeManager.isEnabled(context)) {
-        NearUsShakeManager.start(context)
+      if (context != null) {
+        NearUsBedtimeGuard.scheduleNextCheck(context)
+        if (NearUsShakeManager.isEnabled(context)) {
+          NearUsShakeManager.start(context)
+        }
       }
     }
 
     OnActivityEntersForeground {
       NearUsShakeBridge.appInForeground = true
       val context = appContext.reactContext?.applicationContext
-      if (context != null && NearUsShakeManager.isEnabled(context)) {
-        NearUsShakeManager.start(context)
+      if (context != null) {
+        NearUsBedtimeGuard.scheduleNextCheck(context)
+        if (NearUsShakeManager.isEnabled(context)) {
+          NearUsShakeManager.start(context)
+        }
       }
     }
 
