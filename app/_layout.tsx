@@ -607,14 +607,6 @@ export default function RootLayout() {
           />
         </Stack>
         <IncomingCallBanner />
-        {activeCall ? (
-          <CallOverlay
-            key={activeCall.callId}
-            callId={activeCall.callId}
-            initialFacing={activeCall.facing}
-            onClose={closeCallOverlay}
-          />
-        ) : null}
         {protectLoaded && protectVisible && !onEmergencyRoute ? (
           <CalculatorDisguise
             userId={sessionUserId}
@@ -626,7 +618,6 @@ export default function RootLayout() {
         <FirstOpenPermissionsModal
           ready={Boolean(protectLoaded && !protectVisible && !showPreloader && sessionUserId)}
         />
-        <AppAlertHost />
         {!protectLoaded ? (
           <View style={[StyleSheet.absoluteFillObject, { backgroundColor: colors.background }]} pointerEvents="none" />
         ) : null}
@@ -637,6 +628,15 @@ export default function RootLayout() {
             onHidden={() => setShowPreloader(false)}
           />
         ) : null}
+        {activeCall ? (
+          <CallOverlay
+            key={activeCall.callId}
+            callId={activeCall.callId}
+            initialFacing={activeCall.facing}
+            onClose={closeCallOverlay}
+          />
+        ) : null}
+        <AppAlertHost />
       </View>
     </SafeAreaProvider>
   );

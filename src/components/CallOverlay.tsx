@@ -1097,7 +1097,6 @@ const styles = StyleSheet.create({
   overlayWindow: {
     ...StyleSheet.absoluteFillObject,
     zIndex: 1200,
-    elevation: 1200,
   },
   root: {
     flex: 1,
