@@ -367,9 +367,29 @@ function LiveKitCallStage({
     }
   }, [cameraFacing, cameraOn, isVideo, localParticipant]);
 
-  const showRemoteVideo = Boolean(role !== 'sharer' && isVideo && remoteTrack && isTrackReference(remoteTrack));
-  const showSharerFull = Boolean(role === 'sharer' && isVideo && cameraOn && localTrack && isTrackReference(localTrack));
-  const showLocalPip = Boolean(role === 'call' && isVideo && cameraOn && localTrack && isTrackReference(localTrack));
+  const showRemoteVideo = Boolean(
+    role !== 'sharer' &&
+    isVideo &&
+    remoteTrack &&
+    isTrackReference(remoteTrack) &&
+    remoteTrack.publication.track?.mediaStream,
+  );
+  const showSharerFull = Boolean(
+    role === 'sharer' &&
+    isVideo &&
+    cameraOn &&
+    localTrack &&
+    isTrackReference(localTrack) &&
+    localTrack.publication.track?.mediaStream,
+  );
+  const showLocalPip = Boolean(
+    role === 'call' &&
+    isVideo &&
+    cameraOn &&
+    localTrack &&
+    isTrackReference(localTrack) &&
+    localTrack.publication.track?.mediaStream,
+  );
 
   const statusLine = role === 'viewer'
     ? !partnerJoined
@@ -386,10 +406,10 @@ function LiveKitCallStage({
           : timerText;
 
   return (
-    <View style={[StyleSheet.absoluteFill, styles.stageRoot]}>
+    <View style={[StyleSheet.absoluteFill, (showSharerFull || showRemoteVideo) ? styles.stageTransparent : styles.stageRoot]}>
       {/* Full-screen remote HD video (or sharer's own live camera preview) */}
       {showSharerFull && localTrack && isTrackReference(localTrack) ? (
-        <View style={[StyleSheet.absoluteFill, styles.stageRoot]}>
+        <View style={[StyleSheet.absoluteFill, styles.stageTransparent]}>
           <VideoTrack
             trackRef={localTrack}
             style={StyleSheet.absoluteFillObject}
@@ -401,7 +421,7 @@ function LiveKitCallStage({
           <View style={styles.remoteScrimBottom} />
         </View>
       ) : showRemoteVideo && remoteTrack && isTrackReference(remoteTrack) ? (
-        <View style={[StyleSheet.absoluteFill, styles.stageRoot]}>
+        <View style={[StyleSheet.absoluteFill, styles.stageTransparent]}>
           <VideoTrack trackRef={remoteTrack} style={StyleSheet.absoluteFillObject} objectFit="cover" zOrder={0} />
           <View style={styles.remoteScrimTop} />
           <View style={styles.remoteScrimBottom} />
@@ -507,6 +527,9 @@ function LiveKitCallStage({
 const styles = StyleSheet.create({
   stageRoot: {
     backgroundColor: colors.background,
+  },
+  stageTransparent: {
+    backgroundColor: 'transparent',
   },
   portraitStage: {
     flex: 1,
