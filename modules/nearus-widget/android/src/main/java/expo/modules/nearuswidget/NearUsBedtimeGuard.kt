@@ -32,7 +32,7 @@ import java.util.Locale
  *    a push notification to their paired partner via dispatch-notification (kind: bedtime_alert).
  */
 object NearUsBedtimeGuard {
-  const val CHANNEL_ID = "nearus_bedtime_care"
+  const val CHANNEL_ID = "nearus_bedtime_quiet"
   const val NOTIF_ID = 4910
   const val ACTION_CHECK = "expo.modules.nearuswidget.BEDTIME_CHECK"
   const val ACTION_OKAY = "expo.modules.nearuswidget.BEDTIME_OKAY"
@@ -56,10 +56,12 @@ object NearUsBedtimeGuard {
     val channel = NotificationChannel(
       CHANNEL_ID,
       "Bedtime check-in",
-      NotificationManager.IMPORTANCE_HIGH,
+      NotificationManager.IMPORTANCE_DEFAULT,
     ).apply {
-      description = "Late-night bedtime reminders and partner check-ins."
-      enableVibration(true)
+      description = "Silent late-night bedtime reminders and partner check-ins."
+      setSound(null, null)
+      enableVibration(false)
+      enableLights(false)
     }
     nm.createNotificationChannel(channel)
   }
@@ -159,7 +161,8 @@ object NearUsBedtimeGuard {
         NotificationCompat.BigTextStyle()
           .bigText("It's past 11:10! You have 5 minutes to sleep — or I'm telling $partner."),
       )
-      .setPriority(NotificationCompat.PRIORITY_HIGH)
+      .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+      .setSilent(true)
       .setAutoCancel(true)
       .setContentIntent(openAppPendingIntent(appCtx))
       .addAction(0, "Okay, sleeping", okayPi)
@@ -221,7 +224,8 @@ object NearUsBedtimeGuard {
         NotificationCompat.BigTextStyle()
           .bigText("I tried warning you — I complained about you to $partner. Remaining $partner handles."),
       )
-      .setPriority(NotificationCompat.PRIORITY_HIGH)
+      .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+      .setSilent(true)
       .setAutoCancel(true)
       .setContentIntent(openAppPendingIntent(appCtx))
       .build()

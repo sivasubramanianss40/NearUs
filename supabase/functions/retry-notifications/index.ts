@@ -127,9 +127,8 @@ Deno.serve(async (request) => {
           to: row.push_token,
           title: 'NearUs',
           body: 'You got a notification from NearUs',
-          sound: 'default',
-          priority: 'high',
-          channelId: 'moments',
+          priority: 'default',
+          channelId: 'silent',
           interruptionLevel: 'active',
           data: { kind: 'discreet' },
         }

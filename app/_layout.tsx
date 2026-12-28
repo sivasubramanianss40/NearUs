@@ -60,19 +60,32 @@ import { Alert } from '@/services/alert';
 
 Notifications.setNotificationHandler({
   handleNotification: async (notification) => {
-    const kind = notification.request.content.data?.kind;
+    const data = notification.request.content.data as { kind?: unknown; event_type?: unknown } | undefined;
+    const kind = data?.kind;
+    const bodyText = notification.request.content.body ?? '';
     const isEmergency = kind === 'emergency';
     const isQuickBar = kind === 'quick_bar';
     const isQuickBarConfirm = kind === 'quick_bar_confirm';
+    const isMemoryOrDate = kind === 'heartbeat' && /^["“]?(Special date added|New memory added|New photo memory added)/i.test(bodyText);
+    const isSilent =
+      kind === 'app_update' ||
+      kind === 'location_request' ||
+      kind === 'bedtime_alert' ||
+      kind === 'bedtime_need_partner' ||
+      kind === 'safety_yes' ||
+      kind === 'discreet' ||
+      isMemoryOrDate;
     return {
       shouldShowAlert: true,
-      shouldPlaySound: !isQuickBar && !isQuickBarConfirm,
+      shouldPlaySound: !isQuickBar && !isQuickBarConfirm && !isSilent,
       shouldSetBadge: isEmergency,
       priority: isEmergency
         ? Notifications.AndroidNotificationPriority.MAX
         : isQuickBar
           ? Notifications.AndroidNotificationPriority.LOW
-          : Notifications.AndroidNotificationPriority.HIGH,
+          : isSilent
+            ? Notifications.AndroidNotificationPriority.DEFAULT
+            : Notifications.AndroidNotificationPriority.HIGH,
     };
   },
 });

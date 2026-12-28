@@ -259,13 +259,13 @@ export async function notifyIfNewBuildAvailable(): Promise<boolean> {
       ? {
           title: 'NearUs',
           body: 'You got a notification from NearUs',
-          sound: 'default',
+          sound: false,
           data: { kind: 'discreet' },
         }
       : {
           title: 'Update available',
           body: `NearUs v${release.version_name} (build ${release.version_code}) is ready to install.${note}`,
-          sound: 'nearus_moment.wav',
+          sound: false,
           data: {
             kind: 'app_update',
             version_code: String(release.version_code),
@@ -273,7 +273,7 @@ export async function notifyIfNewBuildAvailable(): Promise<boolean> {
             apk_url: release.apk_url,
           },
         },
-    trigger: null,
+    trigger: Platform.OS === 'android' ? { channelId: 'silent' } : null,
   }).catch(() => undefined);
   return true;
 }

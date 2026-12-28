@@ -239,14 +239,15 @@ Deno.serve(async (request) => {
           : (meta?.body ?? 'Holding you close across the miles.');
       }
     } else if (event.event_type === 'custom') {
+      const isMemoryOrDate = /^(Special date added|New memory added|New photo memory added)/i.test(noteText);
       title = `A note from ${senderName}`;
       message = isEncrypted
         ? 'Wrote something private just for you — tap to read.'
         : noteText
           ? `“${noteText}”`
           : 'Left a quiet note for you on NearUs.';
-      channelId = 'moments';
-      sound = 'nearus_moment.wav';
+      channelId = isMemoryOrDate ? 'silent' : 'moments';
+      sound = isMemoryOrDate ? '' : 'nearus_moment.wav';
       categoryId = 'moment';
     } else {
       const meta = copyMap[event.event_type];
@@ -322,10 +323,10 @@ Deno.serve(async (request) => {
       title = `NearUs caught ${senderName} awake past 11:10!`;
       message = `I tried warning ${senderName} — go tell ${senderName} to sleep! Remaining you handle.`;
     }
-    channelId = 'moments';
-    sound = 'nearus_moment.wav';
+    channelId = 'silent';
+    sound = '';
     categoryId = 'moment';
-    interruptionLevel = 'time-sensitive';
+    interruptionLevel = 'active';
     extraData = { partner_name: senderName };
   } else if (body.kind === 'location_request') {
     const [{ data: couple }, { data: profile }] = await Promise.all([
@@ -343,10 +344,10 @@ Deno.serve(async (request) => {
     recipient = couple.user_one === auth.user.id ? couple.user_two : couple.user_one;
     title = `${senderName} requested to share your location`;
     message = 'Tap to open Orbit and share your live location.';
-    channelId = 'moments';
-    sound = 'nearus_moment.wav';
+    channelId = 'silent';
+    sound = '';
     categoryId = 'moment';
-    interruptionLevel = 'time-sensitive';
+    interruptionLevel = 'active';
     extraData = { partner_name: senderName };
   } else if (body.kind === 'safety_check' || body.kind === 'safety_yes' || body.kind === 'safety_no') {
     const [{ data: session, error: sessionErr }, { data: profile }] = await Promise.all([
@@ -394,10 +395,10 @@ Deno.serve(async (request) => {
       recipient = partnerId;
       title = `${senderName} is safe now ✓`;
       message = 'They tapped Yes — they are safe and the alert is resolved.';
-      channelId = 'moments';
-      sound = 'nearus_moment.wav';
+      channelId = 'silent';
+      sound = '';
       categoryId = 'moment';
-      interruptionLevel = 'time-sensitive';
+      interruptionLevel = 'active';
       extraData = { session_id: session.id, partner_name: senderName };
     } else {
       if (session.activated_by !== auth.user.id) {
@@ -563,9 +564,8 @@ Deno.serve(async (request) => {
           to,
           title: 'NearUs',
           body: 'You got a notification from NearUs',
-          sound: 'default',
-          priority: 'high',
-          channelId: 'moments',
+          priority: 'default',
+          channelId: 'silent',
           interruptionLevel: 'active' as const,
           data: { kind: 'discreet' },
         }
@@ -573,8 +573,8 @@ Deno.serve(async (request) => {
           to,
           title,
           body: message,
-          sound,
-          priority: 'high',
+          ...(sound ? { sound } : {}),
+          priority: sound ? 'high' : 'default',
           channelId,
           categoryId,
           interruptionLevel,

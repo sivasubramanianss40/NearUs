@@ -116,9 +116,8 @@ Deno.serve(async (request) => {
         to,
         title: 'NearUs',
         body: 'You got a notification from NearUs',
-        sound: 'default',
-        priority: 'high',
-        channelId: 'moments',
+        priority: 'default',
+        channelId: 'silent',
         interruptionLevel: 'active' as const,
         data: { kind: 'discreet' },
       };
@@ -127,9 +126,8 @@ Deno.serve(async (request) => {
       to,
       title: 'Update available',
       body: `NearUs v${versionName} (build ${versionCode}) is ready to install.${releaseNotes}`,
-      sound: 'nearus_moment.wav',
-      priority: 'high',
-      channelId: 'moments',
+      priority: 'default',
+      channelId: 'silent',
       interruptionLevel: 'active' as const,
       data: {
         kind: 'app_update',
