@@ -1,5 +1,5 @@
 import { Component, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, BackHandler, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Linking, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { CameraView, useCameraPermissions, useMicrophonePermissions } from 'expo-camera';
 import { Ionicons } from '@expo/vector-icons';
@@ -65,13 +65,59 @@ class CallMediaErrorBoundary extends Component<
   }
 }
 
+class CallOverlayErrorBoundary extends Component<
+  { children: ReactNode; onClose: () => void },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null };
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <Modal visible animationType="none" transparent={false} statusBarTranslucent onRequestClose={this.props.onClose}>
+          <View style={styles.root}>
+            <View style={styles.center}>
+              <View style={styles.emptyCard}>
+                <Ionicons name="alert-circle-outline" size={28} color={colors.dangerText} />
+                <Text style={styles.nameText}>Call screen interrupted</Text>
+                <Text style={styles.emptySub} numberOfLines={6}>
+                  {this.state.error.message || 'An unexpected error occurred in the call screen.'}
+                </Text>
+                <ScalePressable
+                  accessibilityRole="button"
+                  onPress={this.props.onClose}
+                  containerStyle={styles.fullWidth}
+                  style={styles.primaryBar}
+                >
+                  <Text style={styles.primaryBarText}>Close</Text>
+                </ScalePressable>
+              </View>
+            </View>
+          </View>
+        </Modal>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export type CallOverlayProps = {
   callId: string;
   initialFacing?: 'front' | 'back';
   onClose: () => void;
 };
 
-export function CallOverlay({ callId, initialFacing = 'front', onClose }: CallOverlayProps) {
+export function CallOverlay(props: CallOverlayProps) {
+  return (
+    <CallOverlayErrorBoundary onClose={props.onClose}>
+      <CallOverlayInner {...props} />
+    </CallOverlayErrorBoundary>
+  );
+}
+
+function CallOverlayInner({ callId, initialFacing = 'front', onClose }: CallOverlayProps) {
   const insets = useSafeAreaInsets();
   const [cameraPerm, requestCameraPerm] = useCameraPermissions();
   const [micPerm, requestMicPerm] = useMicrophonePermissions();
@@ -521,16 +567,6 @@ export function CallOverlay({ callId, initialFacing = 'front', onClose }: CallOv
     }
   }, [onClose]);
 
-  // Handle Android hardware Back button cleanly so it closes the call overlay
-  // without popping any screen underneath.
-  useEffect(() => {
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      leave(true);
-      return true;
-    });
-    return () => sub.remove();
-  }, [leave]);
-
   function onHangup() {
     if (!call || busy || leavingRef.current) return;
     tapHaptic();
@@ -649,15 +685,22 @@ export function CallOverlay({ callId, initialFacing = 'front', onClose }: CallOv
                 : 'Call ended';
 
   return (
-    <View
-      style={[
-        styles.root,
-        {
-          paddingTop: Math.max(insets.top + 18, 28),
-          paddingBottom: Math.max(insets.bottom + 24, 34),
-        },
-      ]}
+    <Modal
+      visible
+      animationType="none"
+      transparent={false}
+      statusBarTranslucent
+      onRequestClose={() => leave(Boolean(liveKitActive || showRingingCamera || showActiveFallbackPip))}
     >
+      <View
+        style={[
+          styles.root,
+          {
+            paddingTop: Math.max(insets.top + 18, 28),
+            paddingBottom: Math.max(insets.bottom + 24, 34),
+          },
+        ]}
+      >
       {/* LiveKit full-screen HD call / one-way camera check-in stage */}
       {liveKitActive && livekitSession && LiveKitViewComponent ? (
         <CallMediaErrorBoundary onRecover={handleRoomDisconnected}>
@@ -756,6 +799,7 @@ export function CallOverlay({ callId, initialFacing = 'front', onClose }: CallOv
       {loading ? (
         <View style={styles.center}>
           <ActivityIndicator color={colors.accent} size="large" />
+          <Text style={[styles.statusText, { marginTop: 14 }]}>Connecting…</Text>
         </View>
       ) : !call ? (
         <View style={styles.center}>
@@ -1019,18 +1063,17 @@ export function CallOverlay({ callId, initialFacing = 'front', onClose }: CallOv
             )}
           </View>
       ) : null}
-    </View>
+      </View>
+    </Modal>
   );
 }
 
 const styles = StyleSheet.create({
   root: {
-    ...StyleSheet.absoluteFillObject,
+    flex: 1,
     backgroundColor: colors.background,
     paddingHorizontal: 24,
     justifyContent: 'space-between',
-    zIndex: 700,
-    elevation: 700,
   },
   flex: { flex: 1 },
   fullWidth: { width: '100%', alignSelf: 'stretch' },
