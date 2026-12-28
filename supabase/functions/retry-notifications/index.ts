@@ -112,32 +112,52 @@ Deno.serve(async (request) => {
 
     const isEmergency = row.source_type === 'emergency';
     const isCall = row.source_type === 'call';
-    const title = isEmergency
-      ? 'EMERGENCY · Partner needs help'
-      : isCall
-        ? 'Incoming NearUs call'
-        : 'A quiet moment from your partner';
-    const bodyText = isEmergency
-      ? 'SOS was triggered. Tap to open the live call alert & location.'
-      : isCall
-        ? 'Tap Answer to connect privately on NearUs.'
-        : 'You have a warm note waiting inside NearUs.';
+    let discreetMode = false;
+    if (!isEmergency) {
+      const { data: appSetting, error: settingErr } = await admin
+        .from('user_app_settings')
+        .select('discreet_notifications')
+        .eq('user_id', row.recipient_id)
+        .maybeSingle();
+      discreetMode = !settingErr && Boolean(appSetting?.discreet_notifications);
+    }
+
+    const pushPayload = discreetMode
+      ? {
+          to: row.push_token,
+          title: 'NearUs',
+          body: 'You got a notification from NearUs',
+          sound: 'default',
+          priority: 'high',
+          channelId: 'moments',
+          interruptionLevel: 'active',
+          data: { kind: 'discreet' },
+        }
+      : {
+          to: row.push_token,
+          title: isEmergency
+            ? 'EMERGENCY · Partner needs help'
+            : isCall
+              ? 'Incoming NearUs call'
+              : 'A quiet moment from your partner',
+          body: isEmergency
+            ? 'SOS was triggered. Tap to open the live call alert & location.'
+            : isCall
+              ? 'Tap Answer to connect privately on NearUs.'
+              : 'You have a warm note waiting inside NearUs.',
+          sound: isEmergency ? 'nearus_emergency.wav' : isCall ? 'default' : 'nearus_moment.wav',
+          priority: 'high',
+          channelId: isEmergency ? 'emergency' : isCall ? 'calls_ring' : 'moments',
+          categoryId: isEmergency ? 'emergency' : isCall ? 'call' : 'moment',
+          interruptionLevel: isEmergency ? 'critical' : isCall ? 'time-sensitive' : 'active',
+          ...(isEmergency || isCall ? { sticky: true, badge: 1 } : {}),
+          data: { kind: row.source_type, event_id: row.source_id },
+        };
 
     const res = await fetch('https://exp.host/--/api/v2/push/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify([{
-        to: row.push_token,
-        title,
-        body: bodyText,
-        sound: isEmergency ? 'nearus_emergency.wav' : isCall ? 'default' : 'nearus_moment.wav',
-        priority: 'high',
-        channelId: isEmergency ? 'emergency' : isCall ? 'calls_ring' : 'moments',
-        categoryId: isEmergency ? 'emergency' : isCall ? 'call' : 'moment',
-        interruptionLevel: isEmergency ? 'critical' : isCall ? 'time-sensitive' : 'active',
-        ...(isEmergency || isCall ? { sticky: true, badge: 1 } : {}),
-        data: { kind: row.source_type, event_id: row.source_id },
-      }]),
+      body: JSON.stringify([pushPayload]),
       signal: AbortSignal.timeout(10_000),
     }).catch(() => null);
 

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
-import { router, Stack, type ErrorBoundaryProps } from 'expo-router';
+import { router, Stack, usePathname, type ErrorBoundaryProps } from 'expo-router';
 import { answerCall, callHref, declineCall } from '@/services/calls';
 import { acknowledgeEmergency, endEmergency, startEmergency } from '@/services/emergency';
 import {
@@ -22,6 +22,13 @@ import { readCachedAccount } from '@/services/sessionCache';
 import { startCallRingtone, stopCallRingtone } from '@/services/callRingtone';
 import { syncWidgetAuth } from '@/services/widget';
 import { syncKeepScreenOn } from '@/services/keepAwake';
+import {
+  isProtectMyLoveEnabledSync,
+  isProtectMyLoveHydrated,
+  loadProtectMyLoveState,
+  subscribeProtectMyLove,
+} from '@/services/protectMyLove';
+import { CalculatorDisguise } from '@/components/CalculatorDisguise';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import * as Updates from 'expo-updates';
@@ -157,6 +164,15 @@ async function handleNotificationResponse(response: Notifications.NotificationRe
   }
 
   // Default tap routing
+  if (kind === 'discreet') return;
+  if (
+    isProtectMyLoveEnabledSync()
+    && kind !== 'emergency'
+    && kind !== 'safety_check'
+    && kind !== 'safety_no'
+  ) {
+    return;
+  }
   if (kind === 'quick_bar') {
     void syncQuickBarNotification();
     router.push('/(tabs)');
@@ -301,8 +317,25 @@ const ebStyles = StyleSheet.create({
 });
 
 export default function RootLayout() {
+  const pathname = usePathname();
   const [bootReady, setBootReady] = useState(() => isBootReady());
   const [showPreloader, setShowPreloader] = useState(() => !isBootReady());
+  const [protectLoaded, setProtectLoaded] = useState(() => isProtectMyLoveHydrated());
+  const [protectEnabled, setProtectEnabled] = useState(() => isProtectMyLoveEnabledSync());
+  const [sessionUserId, setSessionUserId] = useState<string | null>(null);
+  const onEmergencyRoute = pathname.startsWith('/emergency');
+
+  useEffect(() => {
+    const unsub = subscribeProtectMyLove((enabled) => {
+      setProtectEnabled(enabled);
+      setProtectLoaded(true);
+    });
+    void loadProtectMyLoveState().then((enabled) => {
+      setProtectEnabled(enabled);
+      setProtectLoaded(true);
+    });
+    return unsub;
+  }, []);
 
   useEffect(() => {
     const unsub = subscribeBootReady((ready) => {
@@ -333,6 +366,7 @@ export default function RootLayout() {
     const receivedSub = Notifications.addNotificationReceivedListener((notification: Notifications.Notification) => {
       const data = notification.request.content.data as { kind?: unknown; call_type?: unknown } | undefined;
       if (
+        !isProtectMyLoveEnabledSync() &&
         data?.kind === 'call' &&
         data.call_type !== 'camera_front' &&
         data.call_type !== 'camera_back' &&
@@ -374,9 +408,13 @@ export default function RootLayout() {
       if (active) await syncWidgetAuth(accessToken, cached?.partnerName ?? null, refreshToken);
     };
     void supabase.auth.getSession()
-      .then(({ data }) => pushAuth(data.session?.access_token ?? null, data.session?.refresh_token ?? null))
+      .then(({ data }) => {
+        if (active) setSessionUserId(data.session?.user?.id ?? null);
+        return pushAuth(data.session?.access_token ?? null, data.session?.refresh_token ?? null);
+      })
       .catch(() => undefined);
     const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (active) setSessionUserId(session?.user?.id ?? null);
       void pushAuth(session?.access_token ?? null, session?.refresh_token ?? null);
     });
     return () => {
@@ -493,10 +531,19 @@ export default function RootLayout() {
           />
         </Stack>
         <IncomingCallBanner />
+        {protectLoaded && protectEnabled && !onEmergencyRoute ? (
+          <CalculatorDisguise
+            userId={sessionUserId}
+            onUnlocked={() => setProtectEnabled(false)}
+          />
+        ) : null}
         <EmergencyCallAlert />
         <ShakeSosPrompt />
         <AppAlertHost />
-        {showPreloader ? (
+        {!protectLoaded ? (
+          <View style={[StyleSheet.absoluteFillObject, { backgroundColor: colors.background }]} pointerEvents="none" />
+        ) : null}
+        {protectLoaded && !protectEnabled && showPreloader ? (
           <NearUsPreloader
             ready={bootReady}
             minDurationMs={350}

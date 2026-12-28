@@ -6,6 +6,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { supabase, uniqueChannelName } from '@/services/supabase';
 import { answerCall, callHref, cameraFacingForType, declineCall, isAudioListenType, isCameraViewType, isOneWayCheckinType, loadIncomingRingingCall, type CallSession } from '@/services/calls';
 import { startCallRingtone, stopCallRingtone } from '@/services/callRingtone';
+import { isProtectMyLoveEnabledSync, subscribeProtectMyLove } from '@/services/protectMyLove';
 import { warningHaptic } from '@/services/haptics';
 import { colors, elevation, fontFamily, touchTarget } from '@/theme/tokens';
 
@@ -17,6 +18,9 @@ export function IncomingCallBanner() {
   const [incoming, setIncoming] = useState<CallSession | null>(null);
   const [callerName, setCallerName] = useState('Your partner');
   const [busy, setBusy] = useState(false);
+  const [protectOn, setProtectOn] = useState(() => isProtectMyLoveEnabledSync());
+
+  useEffect(() => subscribeProtectMyLove(setProtectOn), []);
 
   useEffect(() => {
     if (!supabase) return;
@@ -71,7 +75,7 @@ export function IncomingCallBanner() {
   }, [userId]);
 
   useEffect(() => {
-    if (!incoming) {
+    if (!incoming || protectOn) {
       stopCallRingtone();
       return;
     }
@@ -86,9 +90,9 @@ export function IncomingCallBanner() {
     return () => {
       stopCallRingtone();
     };
-  }, [incoming?.id, incoming?.call_type, pathname, slideY]);
+  }, [incoming?.id, incoming?.call_type, pathname, protectOn, slideY]);
 
-  if (!incoming || pathname.startsWith('/call/')) return null;
+  if (!incoming || protectOn || pathname.startsWith('/call/')) return null;
 
   async function onAnswer() {
     if (!incoming || busy) return;

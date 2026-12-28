@@ -27,6 +27,13 @@ import {
 } from '@/services/quickBar';
 import { getShakeSosEnabled, isBatteryUnrestricted, openVendorAutostartSettings, requestUnrestrictedBattery, setShakeSosEnabled } from '@/services/shakeSos';
 import { getKeepScreenOnEnabled, setKeepScreenOnEnabled } from '@/services/keepAwake';
+import {
+  enableProtectMyLove,
+  isProtectMyLoveEnabledSync,
+  isValidProtectPin,
+  loadProtectMyLoveState,
+  subscribeProtectMyLove,
+} from '@/services/protectMyLove';
 import { checkForAppUpdates, getInstalledAppInfo } from '@/services/appUpdates';
 import { loadCloudAppSettings, saveCloudAppSettings } from '@/services/cloudSettings';
 import { EmergencySetupModal } from '@/components/EmergencySetupModal';
@@ -118,6 +125,11 @@ export default function SettingsScreen() {
   const [quickBarOn, setQuickBarOn] = useState(false);
   const [quickBarBusy, setQuickBarBusy] = useState(false);
   const [shakeSosOn, setShakeSosOn] = useState(true);
+  const [protectOn, setProtectOn] = useState(() => isProtectMyLoveEnabledSync());
+  const [showProtectModal, setShowProtectModal] = useState(false);
+  const [protectPin, setProtectPin] = useState('');
+  const [protectPinConfirm, setProtectPinConfirm] = useState('');
+  const [protectBusy, setProtectBusy] = useState(false);
   const [keepScreenOn, setKeepScreenOn] = useState(true);
   const [batteryUnrestricted, setBatteryUnrestricted] = useState<boolean | null>(null);
   const [updateBusy, setUpdateBusy] = useState(false);
@@ -262,6 +274,8 @@ export default function SettingsScreen() {
     void getWidgetDetailsEnabled().then((value) => { if (active) setWidgetDetails(value); }).catch(() => undefined);
     void getQuickBarEnabled().then((value) => { if (active) setQuickBarOn(value); }).catch(() => undefined);
     void getShakeSosEnabled().then((value) => { if (active) setShakeSosOn(value); }).catch(() => undefined);
+    void loadProtectMyLoveState().then((value) => { if (active) setProtectOn(value); }).catch(() => undefined);
+    const unsubProtect = subscribeProtectMyLove((value) => { if (active) setProtectOn(value); });
     void getKeepScreenOnEnabled().then((value) => { if (active) setKeepScreenOn(value); }).catch(() => undefined);
     void isBatteryUnrestricted().then((value) => { if (active) setBatteryUnrestricted(value); }).catch(() => undefined);
     void getPushRegistrationStatus().then((status) => { if (active) setPushStatus(status); }).catch(() => undefined);
@@ -282,7 +296,7 @@ export default function SettingsScreen() {
         }
       })
       .catch(() => undefined);
-    return () => { active = false; };
+    return () => { active = false; unsubProtect(); };
   }, []));
 
   async function handleEnableOrTestPush() {
@@ -347,10 +361,87 @@ export default function SettingsScreen() {
   }
 
   async function toggleShakeSos(enabled: boolean) {
+    if (!enabled && protectOn) {
+      tapHaptic();
+      Alert.alert(
+        'Shake Guard required',
+        'Protect my love requires Shake to confirm SOS to stay active. To turn off Shake Guard, first unlock Protect my love from the Calculator using your secret number and =.',
+      );
+      return;
+    }
     tapHaptic();
     setShakeSosOn(enabled);
     await setShakeSosEnabled(enabled);
     if (userId) void saveCloudAppSettings(userId, { shake_sos_enabled: enabled });
+  }
+
+  function handleToggleProtectMyLove(enabled: boolean) {
+    tapHaptic();
+    if (!enabled) {
+      Alert.alert(
+        'Unlock from Calculator',
+        'When Protect my love is active, open the Calculator screen, enter your secret number, and tap = to unlock and turn it off.',
+      );
+      return;
+    }
+    if (!shakeSosOn) {
+      Alert.alert(
+        'Turn on Emergency Shake first',
+        'Protect my love can only be turned on while Shake to confirm SOS is enabled, so you can always trigger help quickly.',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Turn on Shake Guard',
+            onPress: () => {
+              void (async () => {
+                setShakeSosOn(true);
+                await setShakeSosEnabled(true);
+                if (userId) void saveCloudAppSettings(userId, { shake_sos_enabled: true });
+                setProtectPin('');
+                setProtectPinConfirm('');
+                setShowProtectModal(true);
+              })();
+            },
+          },
+        ],
+      );
+      return;
+    }
+    setProtectPin('');
+    setProtectPinConfirm('');
+    setShowProtectModal(true);
+  }
+
+  async function confirmEnableProtectMyLove() {
+    if (protectBusy) return;
+    if (!shakeSosOn) {
+      setShowProtectModal(false);
+      Alert.alert('Turn on Emergency Shake first', 'Enable Shake to confirm SOS before turning on Protect my love.');
+      return;
+    }
+    const clean = protectPin.trim();
+    const confirm = protectPinConfirm.trim();
+    if (!isValidProtectPin(clean)) {
+      Alert.alert('Enter a valid number', 'Use 4 to 12 digits (numbers only).');
+      return;
+    }
+    if (clean !== confirm) {
+      Alert.alert('Numbers do not match', 'Enter the exact same secret number in both boxes.');
+      return;
+    }
+    setProtectBusy(true);
+    try {
+      await enableProtectMyLove(clean, userId);
+      setProtectOn(true);
+      setShowProtectModal(false);
+      setProtectPin('');
+      setProtectPinConfirm('');
+      successHaptic();
+    } catch (error) {
+      Alert.alert('Could not turn on', error instanceof Error ? error.message : 'Please try again.');
+    } finally {
+      setProtectBusy(false);
+    }
   }
 
   async function toggleQuickBar(enabled: boolean) {
@@ -1132,6 +1223,21 @@ export default function SettingsScreen() {
             <View style={styles.groupWrap}>
               <Text style={styles.groupLabel}>PRIVACY & ACCOUNT</Text>
               <View style={styles.groupCard}>
+                <SettingToggleRow
+                  icon="calculator-outline"
+                  title="Protect my love"
+                  detail={
+                    protectOn
+                      ? 'Active · enter your number and press = in Calculator to turn off.'
+                      : shakeSosOn
+                        ? 'Hides NearUs as a calculator and masks non-emergency alerts.'
+                        : 'Requires Shake to confirm SOS to be turned on first.'
+                  }
+                  value={protectOn}
+                  disabled={protectBusy}
+                  onValueChange={handleToggleProtectMyLove}
+                />
+
                 {Platform.OS === 'android' ? (
                   <SettingToggleRow
                     icon="sunny-outline"
@@ -1242,6 +1348,98 @@ export default function SettingsScreen() {
         )}
       </ModernRefreshScroll>
       <EmergencySetupModal visible={showSosGuide} onClose={() => setShowSosGuide(false)} />
+
+      <Modal
+        visible={showProtectModal}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={() => { if (!protectBusy) setShowProtectModal(false); }}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.modalBackdrop}
+        >
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => { if (!protectBusy) setShowProtectModal(false); }}
+          />
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <View style={[styles.iconBox, styles.iconBoxTeal]}>
+                <Ionicons name="calculator-outline" size={17} color={colors.accent} />
+              </View>
+              <View style={styles.flex}>
+                <Text style={styles.modalTitle}>Protect my love</Text>
+                <Text style={styles.modalSub}>Calculator disguise & quiet alerts</Text>
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Close Protect my love setup"
+                disabled={protectBusy}
+                onPress={() => setShowProtectModal(false)}
+                style={styles.modalCloseBtn}
+              >
+                <Ionicons name="close" size={18} color={colors.textMuted} />
+              </Pressable>
+            </View>
+
+            <Text style={styles.modalBody}>
+              Choose a secret number (4–12 digits). NearUs will reopen as a normal Calculator. Enter this number and tap = to unlock and turn Protect my love off.{'\n\n'}
+              Non-emergency notifications will only say “You got a notification from NearUs”. Emergency SOS and Shake Guard keep working normally.
+            </Text>
+
+            <View style={styles.e2eeInputGroup}>
+              <Text style={styles.e2eeInputLabel}>SECRET NUMBER</Text>
+              <FocusInput
+                value={protectPin}
+                onChangeText={(text) => setProtectPin(text.replace(/[^0-9]/g, '').slice(0, 12))}
+                icon="keypad-outline"
+                keyboardType="number-pad"
+                maxLength={12}
+                placeholder="e.g. 2580"
+                accessibilityLabel="Secret calculator number"
+              />
+            </View>
+
+            <View style={styles.e2eeInputGroup}>
+              <Text style={styles.e2eeInputLabel}>CONFIRM NUMBER</Text>
+              <FocusInput
+                value={protectPinConfirm}
+                onChangeText={(text) => setProtectPinConfirm(text.replace(/[^0-9]/g, '').slice(0, 12))}
+                icon="checkmark-circle-outline"
+                keyboardType="number-pad"
+                maxLength={12}
+                placeholder="Re-enter your number"
+                accessibilityLabel="Confirm secret calculator number"
+              />
+            </View>
+
+            <View style={styles.formActions}>
+              <ScalePressable
+                accessibilityRole="button"
+                disabled={protectBusy}
+                onPress={() => setShowProtectModal(false)}
+                containerStyle={styles.flex}
+                style={styles.cancelBtn}
+              >
+                <Text style={styles.cancelBtnText}>Cancel</Text>
+              </ScalePressable>
+              <ScalePressable
+                accessibilityRole="button"
+                disabled={protectBusy}
+                onPress={() => void confirmEnableProtectMyLove()}
+                containerStyle={styles.flex}
+                style={styles.primaryBtn}
+              >
+                <Text style={styles.primaryBtnText}>
+                  {protectBusy ? 'Saving…' : 'Turn on & hide'}
+                </Text>
+              </ScalePressable>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
 
       <Modal
         visible={showE2EEModal}

@@ -326,9 +326,10 @@ Deno.serve(async (request) => {
     };
   }
 
-  // Run preferences, devices, and (only for retries) prior-delivery check in parallel (saves 2 full DB RTTs).
+  // Run preferences, devices, discreet flag, and (only for retries) prior-delivery check in parallel.
   const isSafetyAction = body.kind === 'safety_check' || body.kind === 'safety_yes' || body.kind === 'safety_no';
-  const [prefRes, devRes, priorRes] = await Promise.all([
+  const isEmergencyLike = body.kind === 'emergency' || body.kind === 'safety_check' || body.kind === 'safety_no';
+  const [prefRes, devRes, priorRes, appSettingsRes] = await Promise.all([
     admin
       .from('notification_preferences')
       .select('heartbeat_enabled,emergency_enabled,quiet_hours_enabled,quiet_hours_start,quiet_hours_end,timezone')
@@ -347,10 +348,19 @@ Deno.serve(async (request) => {
           .select('push_token,status')
           .eq('source_type', body.kind)
           .eq('source_id', sourceId),
+    isEmergencyLike
+      ? Promise.resolve({ data: null as { discreet_notifications?: boolean } | null, error: null })
+      : admin
+          .from('user_app_settings')
+          .select('discreet_notifications')
+          .eq('user_id', recipient)
+          .maybeSingle(),
   ]);
   const preferences = prefRes.data;
   const { data: devices, error } = devRes;
   const { data: prior, error: priorError } = priorRes;
+  // When "Protect my love" is ON on the recipient's phone, mask all non-emergency pushes.
+  const discreetMode = !isEmergencyLike && !appSettingsRes.error && Boolean(appSettingsRes.data?.discreet_notifications);
 
   const response = (bodyData: Record<string, unknown>, status = 200) =>
     respond(createdByRequest ? { saved: true, event_id: sourceId, ...bodyData } : bodyData, status);
@@ -415,18 +425,31 @@ Deno.serve(async (request) => {
   const pendingTokens = tokens.filter((token) => !sentTokens.has(token));
   if (!pendingTokens.length) return response({ sent: 0, failed: 0, suppressed: 'already_delivered' });
 
-  const messages = pendingTokens.map((to) => ({
-    to,
-    title,
-    body: message,
-    sound,
-    priority: 'high',
-    channelId,
-    categoryId,
-    interruptionLevel,
-    ...(body.kind === 'emergency' || body.kind === 'call' || body.kind === 'safety_check' || body.kind === 'safety_no' ? { sticky: true, badge: 1 } : {}),
-    data: { kind: body.kind, event_id: sourceId, ...extraData },
-  }));
+  const messages = pendingTokens.map((to) => (
+    discreetMode
+      ? {
+          to,
+          title: 'NearUs',
+          body: 'You got a notification from NearUs',
+          sound: 'default',
+          priority: 'high',
+          channelId: 'moments',
+          interruptionLevel: 'active' as const,
+          data: { kind: 'discreet' },
+        }
+      : {
+          to,
+          title,
+          body: message,
+          sound,
+          priority: 'high',
+          channelId,
+          categoryId,
+          interruptionLevel,
+          ...(body.kind === 'emergency' || body.kind === 'call' || body.kind === 'safety_check' || body.kind === 'safety_no' ? { sticky: true, badge: 1 } : {}),
+          data: { kind: body.kind, event_id: sourceId, ...extraData },
+        }
+  ));
 
   let provider: Response;
   try {

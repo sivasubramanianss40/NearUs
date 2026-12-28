@@ -8,6 +8,11 @@ import {
   setupNotificationPresentation,
 } from '@/services/notifications';
 import { readCachedAccount } from '@/services/sessionCache';
+import {
+  DISCREET_NOTIFICATION_BODY,
+  DISCREET_NOTIFICATION_TITLE,
+  isProtectMyLoveEnabledSync,
+} from '@/services/protectMyLove';
 
 const QUICK_BAR_KEY = 'nearus.settings.quick-bar-enabled';
 export const QUICK_BAR_NOTIFICATION_ID = 'nearus-always-on-quick-bar';
@@ -125,17 +130,21 @@ export async function showQuickBarConfirmation(title: string, body: string): Pro
   const perm = await Notifications.getPermissionsAsync().catch(() => null);
   if (!perm?.granted) return;
 
+  const isEmergencyMsg = /\bSOS\b|emergency/i.test(`${title} ${body}`);
+  const finalTitle = isProtectMyLoveEnabledSync() && !isEmergencyMsg ? DISCREET_NOTIFICATION_TITLE : title;
+  const finalBody = isProtectMyLoveEnabledSync() && !isEmergencyMsg ? DISCREET_NOTIFICATION_BODY : body;
+
   const native = getNativeQuickBar();
   if (native?.showQuickBarConfirmation) {
-    await native.showQuickBarConfirmation(title, body).catch(() => undefined);
+    await native.showQuickBarConfirmation(finalTitle, finalBody).catch(() => undefined);
     return;
   }
 
   await Notifications.scheduleNotificationAsync({
     identifier: QUICK_BAR_CONFIRM_ID,
     content: {
-      title,
-      body,
+      title: finalTitle,
+      body: finalBody,
       sound: false,
       sticky: false,
       autoDismiss: true,
