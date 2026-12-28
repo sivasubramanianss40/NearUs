@@ -1247,6 +1247,7 @@ export default function SettingsScreen() {
         visible={showE2EEModal}
         transparent
         animationType="fade"
+        statusBarTranslucent
         onRequestClose={() => { if (!e2eeBusy) setShowE2EEModal(false); }}
       >
         <KeyboardAvoidingView

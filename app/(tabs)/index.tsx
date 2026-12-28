@@ -1364,7 +1364,7 @@ export default function HomeScreen() {
       ) : null}
 
       {/* Minimal Custom Note Modal */}
-      <Modal visible={momentOpen} transparent animationType="fade" onRequestClose={() => setMomentOpen(false)}>
+      <Modal visible={momentOpen} transparent animationType="fade" statusBarTranslucent onRequestClose={() => setMomentOpen(false)}>
         <KeyboardAvoidingView style={styles.modalBackdrop} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
           <Pressable style={StyleSheet.absoluteFill} onPress={() => setMomentOpen(false)} />
           <View style={styles.modalCard}>

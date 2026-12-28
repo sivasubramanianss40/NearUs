@@ -702,6 +702,7 @@ export default function MemoriesScreen() {
         visible={dateModalOpen}
         transparent
         animationType="fade"
+        statusBarTranslucent
         onRequestClose={() => setDateModalOpen(false)}
       >
         <KeyboardAvoidingView style={styles.modalBackdrop} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
