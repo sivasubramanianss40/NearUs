@@ -216,10 +216,10 @@ object NearUsBedtimeGuard {
     val notif = NotificationCompat.Builder(appCtx, CHANNEL_ID)
       .setSmallIcon(smallIconRes(appCtx))
       .setContentTitle("Still awake past 11:10!")
-      .setContentText("I tried warning you — I complained about you to $partner. Remaining he handles.")
+      .setContentText("I tried warning you — I complained about you to $partner. Remaining $partner handles.")
       .setStyle(
         NotificationCompat.BigTextStyle()
-          .bigText("I tried warning you — I complained about you to $partner. Remaining he handles."),
+          .bigText("I tried warning you — I complained about you to $partner. Remaining $partner handles."),
       )
       .setPriority(NotificationCompat.PRIORITY_HIGH)
       .setAutoCancel(true)

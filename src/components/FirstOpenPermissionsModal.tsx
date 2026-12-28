@@ -2,7 +2,6 @@ import { useEffect, useRef } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Notifications from 'expo-notifications';
 import * as ImagePicker from 'expo-image-picker';
-import * as Location from 'expo-location';
 import { Camera } from 'expo-camera';
 import { registerPushDevice } from '@/services/notifications';
 
@@ -72,17 +71,10 @@ export function FirstOpenPermissionsModal({ ready }: Props) {
         );
         if (!active) return;
 
-        // 4. Photos / storage
+        // 4. Photos / storage (Location is requested only when sharing in Orbit or Emergency)
         await requestPermissionSafely(
           () => ImagePicker.getMediaLibraryPermissionsAsync(),
           () => ImagePicker.requestMediaLibraryPermissionsAsync(),
-        );
-        if (!active) return;
-
-        // 5. Location
-        await requestPermissionSafely(
-          () => Location.getForegroundPermissionsAsync(),
-          () => Location.requestForegroundPermissionsAsync(),
         );
       })();
     }, 350);

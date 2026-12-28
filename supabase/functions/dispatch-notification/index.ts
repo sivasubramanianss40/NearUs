@@ -317,10 +317,10 @@ Deno.serve(async (request) => {
     recipient = couple.user_one === auth.user.id ? couple.user_two : couple.user_one;
     if (body.kind === 'bedtime_need_partner') {
       title = `${senderName} is still awake and needs you`;
-      message = `Past 11:10 PM — ${senderName} tapped Needs you. Go talk to them.`;
+      message = `Past 11:10 PM — ${senderName} tapped Needs you. Go talk to ${senderName}.`;
     } else {
       title = `NearUs caught ${senderName} awake past 11:10!`;
-      message = `I tried warning ${senderName} — go tell them to sleep! Remaining you handle.`;
+      message = `I tried warning ${senderName} — go tell ${senderName} to sleep! Remaining you handle.`;
     }
     channelId = 'moments';
     sound = 'nearus_moment.wav';
