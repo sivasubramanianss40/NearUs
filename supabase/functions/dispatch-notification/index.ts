@@ -37,7 +37,14 @@ Deno.serve(async (request) => {
   const { data: auth, error: authError } = await userClient.auth.getUser();
   if (authError || !auth.user) return respond({ error: 'Invalid session' }, 401);
 
-  let body: { kind?: string; event_id?: string; event_type?: string; message?: string };
+  let body: {
+    kind?: string;
+    event_id?: string;
+    event_type?: string;
+    message?: string;
+    reply_to_kind?: string;
+    reply_to_preview?: string;
+  };
   try {
     body = await request.json();
   } catch {
@@ -116,59 +123,128 @@ Deno.serve(async (request) => {
     recipient = event.receiver_id;
     const senderName = (profile?.display_name ?? 'Your partner').trim().split(' ')[0] || 'Your partner';
 
+    const replyToKind = typeof body.reply_to_kind === 'string' ? body.reply_to_kind.trim().slice(0, 32) : '';
+    const rawPreview = typeof body.reply_to_preview === 'string' ? body.reply_to_preview.trim().replace(/\s+/g, ' ').slice(0, 60) : '';
+    const isReply = Boolean(replyToKind || rawPreview);
+    const origLabelMap: Record<string, string> = {
+      custom: 'note',
+      hug: 'hug',
+      kiss: 'kiss',
+      missing_you: '“miss you”',
+      thinking_of_you: 'moment',
+      good_morning: 'good morning',
+      good_night: 'good night',
+    };
+    const origLabel = origLabelMap[replyToKind] ?? 'moment';
+    const quotedPreview = rawPreview && !rawPreview.startsWith('e2ee:v1:') ? `“${rawPreview}”` : '';
+
     const copyMap: Record<string, { title: string; body: string; channel: string; sound: string; category: string }> = {
       thinking_of_you: {
         title: `${senderName} is thinking of you`,
-        body: 'A quiet little tap — just to let you know you’re on their mind.',
+        body: 'Just stopped for a quiet second — you’re right on my mind.',
         channel: 'heartbeats',
         sound: 'nearus_heartbeat.wav',
         category: 'heartbeat',
       },
       hug: {
-        title: `Warm hug from ${senderName}`,
-        body: 'Holding you close across the miles.',
+        title: `A warm hug from ${senderName}`,
+        body: 'Wish I could wrap my arms around you right now.',
         channel: 'heartbeats',
         sound: 'nearus_heartbeat.wav',
         category: 'heartbeat',
       },
       kiss: {
         title: `A kiss from ${senderName}`,
-        body: 'Sending a soft kiss your way right now.',
+        body: 'Sending a soft little kiss across the miles.',
         channel: 'heartbeats',
         sound: 'nearus_heartbeat.wav',
         category: 'heartbeat',
       },
       missing_you: {
         title: `${senderName} misses you`,
-        body: 'Counting down until you’re in the same room again.',
+        body: 'Every quiet moment makes me wish you were right here.',
         channel: 'heartbeats',
         sound: 'nearus_heartbeat.wav',
         category: 'heartbeat',
       },
       good_morning: {
         title: `Good morning from ${senderName}`,
-        body: 'Hope your day starts soft, warm, and bright.',
+        body: 'Hope your day begins soft, calm, and full of warmth.',
         channel: 'moments',
         sound: 'nearus_moment.wav',
         category: 'moment',
       },
       good_night: {
         title: `Good night from ${senderName}`,
-        body: 'Rest easy. Always close, even while you sleep.',
+        body: 'Sleep peacefully — I’m always close, even in your dreams.',
         channel: 'moments',
         sound: 'nearus_moment.wav',
         category: 'moment',
       },
     };
 
-    if (event.event_type === 'custom') {
-      title = `Note from ${senderName}`;
-      const isEncrypted = typeof event.message === 'string' && event.message.startsWith('e2ee:v1:');
+    const isEncrypted = typeof event.message === 'string' && event.message.startsWith('e2ee:v1:');
+    const noteText = !isEncrypted && typeof event.message === 'string'
+      ? event.message.trim().replace(/\s+/g, ' ')
+      : '';
+
+    if (isReply) {
+      channelId = event.event_type === 'custom' ? 'moments' : 'heartbeats';
+      sound = event.event_type === 'custom' ? 'nearus_moment.wav' : 'nearus_heartbeat.wav';
+      categoryId = event.event_type === 'custom' ? 'moment' : 'heartbeat';
+
+      if (event.event_type === 'hug') {
+        title = replyToKind === 'custom'
+          ? `${senderName} hugged your note`
+          : replyToKind === 'hug'
+            ? `${senderName} hugged you back`
+            : `${senderName} replied with a hug`;
+        message = quotedPreview
+          ? `To ${quotedPreview} — holding you close right now.`
+          : `Felt your ${origLabel} — wrapping you in a warm hug right back.`;
+      } else if (event.event_type === 'missing_you') {
+        title = replyToKind === 'custom'
+          ? `${senderName} misses you too`
+          : replyToKind === 'missing_you'
+            ? `${senderName} misses you right back`
+            : `${senderName} replied to your ${origLabel}`;
+        message = quotedPreview
+          ? `To ${quotedPreview} — counting down until I’m next to you.`
+          : `Your ${origLabel} made me miss you even more right now.`;
+      } else if (event.event_type === 'thinking_of_you') {
+        title = replyToKind === 'custom'
+          ? `${senderName} felt your note`
+          : `${senderName} is thinking of you too`;
+        message = quotedPreview
+          ? `To ${quotedPreview} — keeping you close in my heart.`
+          : `Felt your ${origLabel} — you haven’t left my mind.`;
+      } else if (event.event_type === 'custom') {
+        title = `${senderName} replied to your ${origLabel}`;
+        if (isEncrypted) {
+          message = quotedPreview
+            ? `Encrypted reply to ${quotedPreview} — tap to read.`
+            : 'Sent you an encrypted private reply — tap to read.';
+        } else if (noteText && quotedPreview) {
+          message = `“${noteText}” · on ${quotedPreview}`;
+        } else if (noteText) {
+          message = `“${noteText}”`;
+        } else {
+          message = `Sent a private reply to your ${origLabel}.`;
+        }
+      } else {
+        const meta = copyMap[event.event_type];
+        title = `${senderName} replied to your ${origLabel}`;
+        message = quotedPreview
+          ? `${meta?.body ?? 'Holding you close.'} · on ${quotedPreview}`
+          : (meta?.body ?? 'Holding you close across the miles.');
+      }
+    } else if (event.event_type === 'custom') {
+      title = `A note from ${senderName}`;
       message = isEncrypted
-        ? 'Sent you an encrypted private note.'
-        : event.message
-          ? `“${event.message}”`
-          : 'Sent you a private note.';
+        ? 'Wrote something private just for you — tap to read.'
+        : noteText
+          ? `“${noteText}”`
+          : 'Left a quiet note for you on NearUs.';
       channelId = 'moments';
       sound = 'nearus_moment.wav';
       categoryId = 'moment';
@@ -180,7 +256,12 @@ Deno.serve(async (request) => {
       sound = meta?.sound ?? 'nearus_heartbeat.wav';
       categoryId = meta?.category ?? 'heartbeat';
     }
-    extraData = { event_type: event.event_type, partner_name: senderName };
+
+    extraData = {
+      event_type: event.event_type,
+      partner_name: senderName,
+      ...(event.event_type === 'custom' && noteText ? { note_preview: noteText.slice(0, 60) } : {}),
+    };
   } else if (body.kind === 'call') {
     const [{ data: call, error: callError }, { data: profile }] = await Promise.all([
       admin

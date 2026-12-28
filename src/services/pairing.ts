@@ -80,7 +80,11 @@ export async function endPairing() {
 export async function sendHeartbeat(
   eventKind: HeartbeatType,
   message?: string,
-  options?: { skipEncrypt?: boolean },
+  options?: {
+    skipEncrypt?: boolean;
+    replyToKind?: string;
+    replyToPreview?: string;
+  },
 ) {
   if (!supabase) throw new Error('Supabase is not configured.');
   let wireMessage = message;
@@ -98,8 +102,20 @@ export async function sendHeartbeat(
     }
     wireMessage = encrypted;
   }
+  const replyToKind = typeof options?.replyToKind === 'string' && options.replyToKind.trim()
+    ? options.replyToKind.trim().slice(0, 32)
+    : undefined;
+  const replyToPreview = typeof options?.replyToPreview === 'string' && options.replyToPreview.trim()
+    ? options.replyToPreview.trim().slice(0, 80)
+    : undefined;
   const { data, error } = await supabase.functions.invoke('dispatch-notification', {
-    body: { kind: 'heartbeat', event_type: eventKind, ...(wireMessage === undefined ? {} : { message: wireMessage }) },
+    body: {
+      kind: 'heartbeat',
+      event_type: eventKind,
+      ...(wireMessage === undefined ? {} : { message: wireMessage }),
+      ...(replyToKind ? { reply_to_kind: replyToKind } : {}),
+      ...(replyToPreview ? { reply_to_preview: replyToPreview } : {}),
+    },
   });
   if (error) {
     let detail = '';

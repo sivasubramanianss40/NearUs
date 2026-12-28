@@ -29,6 +29,7 @@ import { describeHeartbeatDelivery, loadPairing, loadRecentHeartbeats, sendHeart
 import { getAvatarUrl, uploadProfileAvatar } from '@/services/profile';
 import { loadSharedLocations, loadSharingPreferences, publishCurrentLocation, type LocationUpdate } from '@/services/location';
 import { getMemoryUrl, loadMemories } from '@/services/memories';
+import { fetchPartnerProtectStatus } from '@/services/protectMyLove';
 import {
   getTimeGreeting,
   loadOrCreateProfile,
@@ -161,6 +162,7 @@ export default function HomeScreen() {
   const [meetupState, setMeetupState] = useState<MeetupState>(defaultMeetupState);
   const [refreshing, setRefreshing] = useState(false);
   const [offlineSaved, setOfflineSaved] = useState(false);
+  const [partnerProtectOn, setPartnerProtectOn] = useState(false);
   const [accountLoaded, setAccountLoaded] = useState(false);
   const [sendingType, setSendingType] = useState<string | null>(null);
   const [sentType, setSentType] = useState<string | null>(null);
@@ -292,12 +294,13 @@ export default function HomeScreen() {
         ? (currentPairing.pairing.user_one === user.id ? currentPairing.pairing.user_two : currentPairing.pairing.user_one)
         : null;
 
-      const [myAv, pAv, recent, locPoints, memRows] = await Promise.all([
+      const [myAv, pAv, recent, locPoints, memRows, partnerDiscreet] = await Promise.all([
         getAvatarUrl(profile.avatar_url),
         getAvatarUrl(currentPairing?.partner.avatar_url),
         currentPairing ? loadRecentHeartbeats(currentPairing.pairing.id).catch(() => []) : Promise.resolve([]),
         currentPairing && pId ? loadSharedLocations(user.id, pId).catch(() => []) : Promise.resolve([]),
         currentPairing ? loadMemories(currentPairing.pairing.id).catch(() => []) : Promise.resolve([]),
+        currentPairing ? fetchPartnerProtectStatus() : Promise.resolve(false),
       ]);
 
       const mine = locPoints.find((p) => p.user_id === user.id);
@@ -331,6 +334,7 @@ export default function HomeScreen() {
       setMemoryThumbs(thumbs);
       setDistKm(computedDist);
       setPartnerLastSeen(lastSeen);
+      setPartnerProtectOn(partnerDiscreet);
       setOfflineSaved(false);
       setAccountLoaded(true);
 
@@ -1108,12 +1112,28 @@ export default function HomeScreen() {
                     ]}
                   />
                 ) : null}
-                <View style={[styles.onlineDot, !partnerName && styles.offlineDot]} />
+                <View
+                  style={[
+                    styles.onlineDot,
+                    !partnerName && styles.offlineDot,
+                    partnerProtectOn && styles.protectDot,
+                  ]}
+                />
               </View>
               <View style={styles.flex}>
                 <Text style={styles.stripName} numberOfLines={1}>{partnerName ?? 'Not paired'}</Text>
-                <Text style={[styles.stripStatus, !partnerName && styles.stripStatusMuted]}>
-                  {offlineSaved ? 'Saved offline' : partnerName ? 'Connected' : 'Tap to pair'}
+                <Text
+                  style={[
+                    styles.stripStatus,
+                    !partnerName && styles.stripStatusMuted,
+                    partnerProtectOn && styles.stripStatusProtect,
+                  ]}
+                >
+                  {offlineSaved
+                    ? 'Saved offline'
+                    : partnerName
+                      ? (partnerProtectOn ? 'Protect my love' : 'Connected')
+                      : 'Tap to pair'}
                 </Text>
               </View>
             </Pressable>
@@ -1514,9 +1534,11 @@ const styles = StyleSheet.create({
     borderColor: colors.background,
   },
   offlineDot: { backgroundColor: colors.textSubtle },
+  protectDot: { backgroundColor: '#F59E0B' },
   stripName: { fontFamily: fontFamily.medium, color: colors.text, fontSize: 15, fontWeight: '600' },
   stripStatus: { fontFamily: fontFamily.regular, color: colors.accent, fontSize: 12, marginTop: 1 },
   stripStatusMuted: { color: colors.textSubtle },
+  stripStatusProtect: { color: '#F59E0B' },
 
   orbitWrap: { flexShrink: 0 },
   orbitPill: {

@@ -107,21 +107,24 @@ async function handleNotificationResponse(response: Notifications.NotificationRe
   const sessionId = typeof data?.session_id === 'string' ? data.session_id : undefined;
 
   // Quick interactive actions directly from the notification shade
+  const replyToKind = typeof data?.event_type === 'string' ? data.event_type : undefined;
+  const replyToPreview = typeof data?.note_preview === 'string' ? data.note_preview : undefined;
+  const replyContext = replyToKind || replyToPreview ? { replyToKind, replyToPreview } : undefined;
   if (actionId === NOTIFICATION_ACTIONS.sendHug) {
-    await sendHeartbeat('hug').catch(() => undefined);
+    await sendHeartbeat('hug', undefined, replyContext).catch(() => undefined);
     return;
   }
   if (actionId === NOTIFICATION_ACTIONS.replyMiss) {
-    await sendHeartbeat('missing_you').catch(() => undefined);
+    await sendHeartbeat('missing_you', undefined, replyContext).catch(() => undefined);
     return;
   }
   if (actionId === NOTIFICATION_ACTIONS.sendHeart) {
-    await sendHeartbeat('thinking_of_you').catch(() => undefined);
+    await sendHeartbeat('thinking_of_you', undefined, replyContext).catch(() => undefined);
     return;
   }
   if (actionId === NOTIFICATION_ACTIONS.replyInline) {
     const text = response.userText?.trim();
-    if (text) await sendHeartbeat('custom', text.slice(0, 240)).catch(() => undefined);
+    if (text) await sendHeartbeat('custom', text.slice(0, 240), replyContext).catch(() => undefined);
     return;
   }
   if ((actionId === NOTIFICATION_ACTIONS.declineCall || actionId === NOTIFICATION_ACTIONS.declineCheckin) && callId) {

@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Crypto from 'expo-crypto';
 import * as SecureStore from 'expo-secure-store';
 import { saveCloudAppSettings } from '@/services/cloudSettings';
+import { supabase } from '@/services/supabase';
 
 const ENABLED_KEY = 'nearus.protect.enabled';
 const PIN_HASH_KEY = 'nearus.protect.pin_hash';
@@ -132,5 +133,25 @@ export async function disableProtectMyLove(userId?: string | null): Promise<void
 
   if (userId) {
     void saveCloudAppSettings(userId, { discreet_notifications: false });
+  }
+}
+
+let partnerRpcAvailable: boolean | null = null;
+
+/** Checks whether the paired partner currently has "Protect my love" turned on. */
+export async function fetchPartnerProtectStatus(): Promise<boolean> {
+  if (!supabase || partnerRpcAvailable === false) return false;
+  try {
+    const { data, error } = await supabase.rpc('get_partner_protect_status');
+    if (error) {
+      if (/does not exist|schema cache|PGRST202/i.test(error.message ?? '')) {
+        partnerRpcAvailable = false;
+      }
+      return false;
+    }
+    partnerRpcAvailable = true;
+    return data === true;
+  } catch {
+    return false;
   }
 }
