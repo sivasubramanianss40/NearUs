@@ -39,6 +39,7 @@ import {
   subscribeProtectMyLove,
 } from '@/services/protectMyLove';
 import { CalculatorDisguise } from '@/components/CalculatorDisguise';
+import { FirstOpenPermissionsModal } from '@/components/FirstOpenPermissionsModal';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import * as Updates from 'expo-updates';
@@ -573,6 +574,9 @@ export default function RootLayout() {
         ) : null}
         <EmergencyCallAlert />
         <ShakeSosPrompt />
+        <FirstOpenPermissionsModal
+          ready={Boolean(protectLoaded && !protectVisible && !showPreloader && sessionUserId)}
+        />
         <AppAlertHost />
         {!protectLoaded ? (
           <View style={[StyleSheet.absoluteFillObject, { backgroundColor: colors.background }]} pointerEvents="none" />

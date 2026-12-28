@@ -153,11 +153,11 @@ object NearUsBedtimeGuard {
     val needPi = receiverPendingIntent(appCtx, ACTION_NEED_PARTNER, 4915)
     val notif = NotificationCompat.Builder(appCtx, CHANNEL_ID)
       .setSmallIcon(smallIconRes(appCtx))
-      .setContentTitle("Why didn't you sleep yet?")
-      .setContentText("You have 5 minutes to go to sleep, or I am telling $partner.")
+      .setContentTitle("Hey, why didn't you sleep yet?")
+      .setContentText("It's past 11:10! You have 5 minutes to sleep — or I'm telling $partner.")
       .setStyle(
         NotificationCompat.BigTextStyle()
-          .bigText("You have 5 minutes to go to sleep, or I am telling $partner."),
+          .bigText("It's past 11:10! You have 5 minutes to sleep — or I'm telling $partner."),
       )
       .setPriority(NotificationCompat.PRIORITY_HIGH)
       .setAutoCancel(true)
@@ -215,11 +215,11 @@ object NearUsBedtimeGuard {
     val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
     val notif = NotificationCompat.Builder(appCtx, CHANNEL_ID)
       .setSmallIcon(smallIconRes(appCtx))
-      .setContentTitle("Still awake?")
-      .setContentText("I complained about you to $partner. Remaining he handles.")
+      .setContentTitle("Still awake past 11:10!")
+      .setContentText("I tried warning you — I complained about you to $partner. Remaining he handles.")
       .setStyle(
         NotificationCompat.BigTextStyle()
-          .bigText("I complained about you to $partner. Remaining he handles."),
+          .bigText("I tried warning you — I complained about you to $partner. Remaining he handles."),
       )
       .setPriority(NotificationCompat.PRIORITY_HIGH)
       .setAutoCancel(true)
