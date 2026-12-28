@@ -20,7 +20,8 @@ import { acknowledgeEmergency, loadActiveEmergencies, type EmergencySession } fr
 import { startEmergencyAlarmLoop, stopEmergencyAlarmLoop } from '@/services/emergencyAlarm';
 import { loadSharedLocations, type LocationUpdate } from '@/services/location';
 import { getAvatarUrl } from '@/services/profile';
-import { callHref, startCall } from '@/services/calls';
+import { startCall } from '@/services/calls';
+import { openCallOverlay } from '@/services/callOverlay';
 import { readCachedAccount, resolveConnectedUser } from '@/services/sessionCache';
 import { successHaptic, tapHaptic, warningHaptic } from '@/services/haptics';
 import { distanceKm, formatRelativeTime } from '@/utils/format';
@@ -245,7 +246,7 @@ export function EmergencyCallAlert() {
       const callId = await startCall('audio');
       setDismissedId(activeAlert.id);
       setActiveAlert(null);
-      router.push(callHref(callId));
+      openCallOverlay(callId);
     } catch {
       setDismissedId(activeAlert.id);
       router.push('/emergency');

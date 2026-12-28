@@ -25,7 +25,8 @@ import {
 import { getAvatarUrl, removeProfileAvatar, uploadProfileAvatar } from '@/services/profile';
 import { loadSharedLocations } from '@/services/location';
 import { formatTelemetry } from '@/services/telemetry';
-import { callHref, loadRecentCalls, startCall, type CallSession } from '@/services/calls';
+import { loadRecentCalls, startCall, type CallSession } from '@/services/calls';
+import { openCallOverlay } from '@/services/callOverlay';
 import { logSecurityEvent } from '@/services/security';
 import { stopBackgroundLocationUpdates } from '@/services/backgroundLocation';
 import { clearNearUsWidget } from '@/services/widget';
@@ -271,7 +272,7 @@ export default function ConnectScreen() {
     setBusy(true);
     try {
       const id = await startCall(type);
-      router.push(callHref(id));
+      openCallOverlay(id);
     } catch (error) {
       Alert.alert('Could not start call', error instanceof Error ? error.message : 'Please try again.');
     } finally { setBusy(false); }

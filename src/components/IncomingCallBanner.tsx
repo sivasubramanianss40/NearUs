@@ -4,7 +4,8 @@ import { router, usePathname } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { supabase, uniqueChannelName } from '@/services/supabase';
-import { answerCall, callHref, cameraFacingForType, declineCall, isAudioListenType, isCameraViewType, isOneWayCheckinType, loadIncomingRingingCall, type CallSession } from '@/services/calls';
+import { answerCall, cameraFacingForType, declineCall, isAudioListenType, isCameraViewType, isOneWayCheckinType, loadIncomingRingingCall, type CallSession } from '@/services/calls';
+import { openCallOverlay } from '@/services/callOverlay';
 import { startCallRingtone, stopCallRingtone } from '@/services/callRingtone';
 import { isProtectMyLoveEnabledSync, subscribeProtectMyLove } from '@/services/protectMyLove';
 import { warningHaptic } from '@/services/haptics';
@@ -102,7 +103,7 @@ export function IncomingCallBanner() {
       await answerCall(incoming.id);
       const id = incoming.id;
       setIncoming(null);
-      router.push(callHref(id));
+      openCallOverlay(id);
     } catch {
       setIncoming(null);
     } finally {

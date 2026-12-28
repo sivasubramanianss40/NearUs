@@ -38,7 +38,8 @@ import {
 import { formatRelativeTime, isLocationStale, withTimeout } from '@/utils/format';
 import { resolveExactPlaceName } from '@/utils/geocode';
 import { formatTelemetry } from '@/services/telemetry';
-import { callHref, startCall } from '@/services/calls';
+import { startCall } from '@/services/calls';
+import { openCallOverlay } from '@/services/callOverlay';
 import { logSecurityEvent } from '@/services/security';
 import { updateNearUsEmergencyWidget } from '@/services/widget';
 import { successHaptic, tapHaptic, warningHaptic } from '@/services/haptics';
@@ -606,7 +607,7 @@ export default function EmergencyScreen() {
                     <ScalePressable
                       accessibilityRole="button"
                       disabled={busy}
-                      onPress={() => void startCall('audio').then((id) => router.push(callHref(id))).catch((e) => Alert.alert('Could not start call', e instanceof Error ? e.message : 'Please try again.'))}
+                      onPress={() => void startCall('audio').then((id) => openCallOverlay(id)).catch((e) => Alert.alert('Could not start call', e instanceof Error ? e.message : 'Please try again.'))}
                       containerStyle={styles.flex}
                       style={styles.neutralBtn}
                     >
@@ -616,7 +617,7 @@ export default function EmergencyScreen() {
                     <ScalePressable
                       accessibilityRole="button"
                       disabled={busy}
-                      onPress={() => void startCall('video').then((id) => router.push(callHref(id))).catch((e) => Alert.alert('Could not start call', e instanceof Error ? e.message : 'Please try again.'))}
+                      onPress={() => void startCall('video').then((id) => openCallOverlay(id)).catch((e) => Alert.alert('Could not start call', e instanceof Error ? e.message : 'Please try again.'))}
                       containerStyle={styles.flex}
                       style={styles.neutralBtn}
                     >

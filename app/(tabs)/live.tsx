@@ -6,7 +6,8 @@ import { CameraView, useCameraPermissions } from 'expo-camera';
 import { Ionicons } from '@expo/vector-icons';
 import { supabase, uniqueChannelName } from '@/services/supabase';
 import { describeHeartbeatDelivery, loadPairing, sendHeartbeat } from '@/services/pairing';
-import { callHref, startCall, type CallType } from '@/services/calls';
+import { startCall, type CallType } from '@/services/calls';
+import { openCallOverlay } from '@/services/callOverlay';
 import {
   defaultLiveCheckinPreferences,
   loadMutualLiveCheckinState,
@@ -246,7 +247,7 @@ export default function LiveScreen() {
       }
       const callId = await startCall(type);
       successHaptic();
-      router.push(callHref(callId, isCamReq ? facing : undefined));
+      openCallOverlay(callId, isCamReq ? facing : undefined);
     } catch (error) {
       Alert.alert('Could not start check-in', error instanceof Error ? error.message : 'Please try again.');
     } finally {

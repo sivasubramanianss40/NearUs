@@ -7,7 +7,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Location from 'expo-location';
 import { Ionicons } from '@expo/vector-icons';
 import { supabase, uniqueChannelName } from '@/services/supabase';
-import { loadPairing } from '@/services/pairing';
+import { loadPairing, sendHeartbeat } from '@/services/pairing';
+import { dispatchLocationRequest } from '@/services/notifications';
 import { getAvatarUrl } from '@/services/profile';
 import {
   defaultSharingPreferences,
@@ -89,6 +90,8 @@ export default function OrbitScreen() {
   const [bgServiceActive, setBgServiceActive] = useState(false);
   const [busy, setBusy] = useState(false);
   const [locating, setLocating] = useState(false);
+  const [requestingLoc, setRequestingLoc] = useState(false);
+  const [requestSent, setRequestSent] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [mapInteracting, setMapInteracting] = useState(false);
@@ -657,6 +660,44 @@ export default function OrbitScreen() {
     preferences.background_location_enabled
     && (bgServiceActive || bgPermission === Location.PermissionStatus.GRANTED);
   const showBgPrompt = preferences.location_enabled && !bgEnabledActive;
+  async function handleRequestLocation() {
+    if (!coupleId || requestingLoc) return;
+    tapHaptic();
+    setRequestingLoc(true);
+    try {
+      const res = await dispatchLocationRequest(coupleId);
+      if ((res?.sent ?? 0) > 0) {
+        setRequestSent(true);
+        setTimeout(() => setRequestSent(false), 3500);
+        Alert.alert('Request sent', `Asked ${partnerName} to share their location.`);
+      } else {
+        Alert.alert(
+          'Could not send request',
+          res?.suppressed === 'no_registered_devices'
+            ? `No active push device registered on ${partnerName}’s phone.`
+            : 'Please try again in a moment.',
+        );
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : '';
+      if (/invalid request/i.test(msg)) {
+        // Fallback if Edge Function hasn't been redeployed yet for kind='location_request'.
+        try {
+          await sendHeartbeat('custom', 'requested to share your location');
+          setRequestSent(true);
+          setTimeout(() => setRequestSent(false), 3500);
+          Alert.alert('Request sent', `Asked ${partnerName} to share their location.`);
+          return;
+        } catch {
+          // fall through to alert
+        }
+      }
+      Alert.alert('Could not send request', msg || 'Please try again.');
+    } finally {
+      setRequestingLoc(false);
+    }
+  }
+
   const statusLabel = bgEnabledActive
     ? 'Background'
     : preferences.location_enabled
@@ -823,7 +864,16 @@ export default function OrbitScreen() {
               <Text style={styles.sectionTitle}>Locations</Text>
               <LocationRow label="You" point={mine} place={myPlace} locating={locating} />
               <View style={styles.divider} />
-              <LocationRow label={partnerName} point={partner} place={partnerPlace} />
+              <LocationRow
+                label={partnerName}
+                point={partner}
+                place={partnerPlace}
+                actionIcon={requestSent ? 'checkmark' : 'locate-outline'}
+                actionBusy={requestingLoc}
+                actionSent={requestSent}
+                actionLabel={`Request ${partnerName} to share location`}
+                onActionPress={() => void handleRequestLocation()}
+              />
               {partner ? (
                 <>
                   <View style={styles.divider} />
@@ -885,11 +935,21 @@ function LocationRow({
   point,
   place,
   locating = false,
+  actionIcon,
+  actionBusy = false,
+  actionSent = false,
+  actionLabel,
+  onActionPress,
 }: {
   label: string;
   point?: LocationUpdate;
   place?: string | null;
   locating?: boolean;
+  actionIcon?: keyof typeof Ionicons.glyphMap;
+  actionBusy?: boolean;
+  actionSent?: boolean;
+  actionLabel?: string;
+  onActionPress?: () => void;
 }) {
   const stale = point ? isLocationStale(point.updated_at) : false;
   const telemetry = point ? formatTelemetry(point) : '';
@@ -907,6 +967,22 @@ function LocationRow({
             <Text style={[styles.locState, !stale && styles.locStateLive]}>
               {stale ? 'Stale' : 'Recent'} · {formatRelativeTime(point.updated_at)}
             </Text>
+          ) : null}
+          {actionIcon && onActionPress ? (
+            <ScalePressable
+              accessibilityRole="button"
+              accessibilityLabel={actionLabel ?? 'Request location'}
+              disabled={actionBusy}
+              onPress={onActionPress}
+              hitSlop={6}
+              style={[styles.reqIconBtn, actionSent && styles.reqIconBtnSent]}
+            >
+              <Ionicons
+                name={actionBusy ? 'hourglass-outline' : actionIcon}
+                size={15}
+                color={colors.accent}
+              />
+            </ScalePressable>
           ) : null}
         </View>
         {locating ? (
@@ -1166,6 +1242,21 @@ const styles = StyleSheet.create({
     backgroundColor: colors.textSubtle,
   },
   locDotLive: { backgroundColor: colors.accent },
+  reqIconBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: colors.accentSoft,
+    borderWidth: 1,
+    borderColor: 'rgba(45, 212, 191, 0.30)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: 4,
+  },
+  reqIconBtnSent: {
+    backgroundColor: 'rgba(45, 212, 191, 0.22)',
+    borderColor: colors.accent,
+  },
   locTop: {
     flexDirection: 'row',
     alignItems: 'center',

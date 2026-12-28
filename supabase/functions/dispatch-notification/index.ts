@@ -46,9 +46,9 @@ Deno.serve(async (request) => {
 
   const trimmedMessage = typeof body.message === 'string' ? body.message.trim() : undefined;
   if (
-    !['heartbeat', 'emergency', 'call', 'safety_check', 'safety_yes', 'safety_no'].includes(body.kind ?? '')
+    !['heartbeat', 'emergency', 'call', 'safety_check', 'safety_yes', 'safety_no', 'location_request'].includes(body.kind ?? '')
     || (body.event_id !== undefined && !UUID_RE.test(body.event_id))
-    || ((body.kind === 'emergency' || body.kind === 'call' || body.kind === 'safety_check' || body.kind === 'safety_yes' || body.kind === 'safety_no') && !body.event_id)
+    || ((body.kind === 'emergency' || body.kind === 'call' || body.kind === 'safety_check' || body.kind === 'safety_yes' || body.kind === 'safety_no' || body.kind === 'location_request') && !body.event_id)
     || (body.kind === 'heartbeat' && !body.event_id && !HEARTBEAT_TYPES.has(body.event_type ?? ''))
     || (body.message !== undefined && (typeof body.message !== 'string' || body.message.length > 240))
     || (body.kind === 'heartbeat' && !body.event_id && body.event_type === 'custom' && !trimmedMessage)
@@ -216,6 +216,27 @@ Deno.serve(async (request) => {
     categoryId = isOneWay ? 'checkin' : 'call';
     interruptionLevel = isOneWay ? 'active' : 'time-sensitive';
     extraData = { call_id: call.id, call_type: call.call_type, partner_name: callerName };
+  } else if (body.kind === 'location_request') {
+    const [{ data: couple }, { data: profile }] = await Promise.all([
+      admin
+        .from('couples')
+        .select('user_one,user_two,status')
+        .eq('id', sourceId)
+        .maybeSingle(),
+      profilePromise,
+    ]);
+    if (!couple || couple.status !== 'active' || ![couple.user_one, couple.user_two].includes(auth.user.id)) {
+      return respond({ error: 'Active pairing not found' }, 403);
+    }
+    const senderName = (profile?.display_name ?? 'Your partner').trim().split(' ')[0] || 'Your partner';
+    recipient = couple.user_one === auth.user.id ? couple.user_two : couple.user_one;
+    title = `${senderName} requested to share your location`;
+    message = 'Tap to open Orbit and share your live location.';
+    channelId = 'moments';
+    sound = 'nearus_moment.wav';
+    categoryId = 'moment';
+    interruptionLevel = 'time-sensitive';
+    extraData = { partner_name: senderName };
   } else if (body.kind === 'safety_check' || body.kind === 'safety_yes' || body.kind === 'safety_no') {
     const [{ data: session, error: sessionErr }, { data: profile }] = await Promise.all([
       admin
@@ -327,7 +348,7 @@ Deno.serve(async (request) => {
   }
 
   // Run preferences, devices, discreet flag, and (only for retries) prior-delivery check in parallel.
-  const isSafetyAction = body.kind === 'safety_check' || body.kind === 'safety_yes' || body.kind === 'safety_no';
+  const isSafetyAction = body.kind === 'safety_check' || body.kind === 'safety_yes' || body.kind === 'safety_no' || body.kind === 'location_request';
   const isEmergencyLike = body.kind === 'emergency' || body.kind === 'safety_check' || body.kind === 'safety_no';
   const [prefRes, devRes, priorRes, appSettingsRes] = await Promise.all([
     admin

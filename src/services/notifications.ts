@@ -436,8 +436,12 @@ export async function dispatchSafetyReply(sessionId: string, isSafe: boolean) {
   return dispatchNotification(isSafe ? 'safety_yes' : 'safety_no', sessionId);
 }
 
+export async function dispatchLocationRequest(coupleId: string) {
+  return dispatchNotification('location_request', coupleId);
+}
+
 async function dispatchNotification(
-  kind: 'emergency' | 'call' | 'safety_check' | 'safety_yes' | 'safety_no',
+  kind: 'emergency' | 'call' | 'safety_check' | 'safety_yes' | 'safety_no' | 'location_request',
   eventId: string,
 ) {
   if (!supabase) throw new Error('Supabase is not configured.');

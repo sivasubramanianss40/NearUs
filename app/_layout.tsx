@@ -1,7 +1,15 @@
 import { useEffect, useState } from 'react';
 import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
 import { router, Stack, usePathname, type ErrorBoundaryProps } from 'expo-router';
-import { answerCall, callHref, declineCall } from '@/services/calls';
+import { answerCall, declineCall } from '@/services/calls';
+import {
+  closeCallOverlay,
+  getActiveCallOverlay,
+  openCallOverlay,
+  subscribeCallOverlay,
+  type ActiveCallOverlay,
+} from '@/services/callOverlay';
+import { CallOverlay } from '@/components/CallOverlay';
 import { acknowledgeEmergency, endEmergency, startEmergency } from '@/services/emergency';
 import {
   dispatchEmergencyNotification,
@@ -122,7 +130,7 @@ async function handleNotificationResponse(response: Notifications.NotificationRe
   }
   if ((actionId === NOTIFICATION_ACTIONS.answerCall || actionId === NOTIFICATION_ACTIONS.allowCheckin) && callId) {
     await answerCall(callId).catch(() => undefined);
-    router.push(callHref(callId));
+    openCallOverlay(callId);
     return;
   }
   if (actionId === NOTIFICATION_ACTIONS.safeYes && sessionId) {
@@ -207,7 +215,8 @@ async function handleNotificationResponse(response: Notifications.NotificationRe
     return;
   }
   if (kind === 'emergency' || kind === 'safety_no') router.push('/emergency');
-  else if (kind === 'call' && callId) router.push(callHref(callId));
+  else if (kind === 'location_request') router.push('/(tabs)/orbit');
+  else if (kind === 'call' && callId) openCallOverlay(callId);
   else if (kind === 'memory') router.push('/(tabs)/memories');
   else if (kind === 'heartbeat') {
     const bodyText = response.notification.request.content.body ?? '';
@@ -323,7 +332,10 @@ export default function RootLayout() {
   const [protectLoaded, setProtectLoaded] = useState(() => isProtectMyLoveHydrated());
   const [protectEnabled, setProtectEnabled] = useState(() => isProtectMyLoveEnabledSync());
   const [sessionUserId, setSessionUserId] = useState<string | null>(null);
+  const [activeCall, setActiveCall] = useState<ActiveCallOverlay | null>(() => getActiveCallOverlay());
   const onEmergencyRoute = pathname.startsWith('/emergency');
+
+  useEffect(() => subscribeCallOverlay(setActiveCall), []);
 
   useEffect(() => {
     const unsub = subscribeProtectMyLove((enabled) => {
@@ -531,6 +543,14 @@ export default function RootLayout() {
           />
         </Stack>
         <IncomingCallBanner />
+        {activeCall ? (
+          <CallOverlay
+            key={activeCall.callId}
+            callId={activeCall.callId}
+            initialFacing={activeCall.facing}
+            onClose={closeCallOverlay}
+          />
+        ) : null}
         {protectLoaded && protectEnabled && !onEmergencyRoute ? (
           <CalculatorDisguise
             userId={sessionUserId}
