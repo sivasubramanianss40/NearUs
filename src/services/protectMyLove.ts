@@ -14,12 +14,13 @@ export const DISCREET_NOTIFICATION_BODY = 'You got a notification from NearUs';
 type Listener = (enabled: boolean) => void;
 
 let cachedEnabled = false;
+let unlockedForSession = false;
 let hydrated = false;
 const listeners = new Set<Listener>();
 
-function emit(enabled: boolean) {
-  cachedEnabled = enabled;
-  listeners.forEach((fn) => fn(enabled));
+function emit() {
+  const visible = cachedEnabled && !unlockedForSession;
+  listeners.forEach((fn) => fn(visible));
 }
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -33,9 +34,14 @@ async function hashPin(salt: string, pin: string): Promise<string> {
   );
 }
 
-/** Synchronous snapshot of current "Protect my love" state. */
+/** Synchronous snapshot of whether Protect my love is turned ON in Settings. */
 export function isProtectMyLoveEnabledSync(): boolean {
   return cachedEnabled;
+}
+
+/** Synchronous snapshot of whether the Calculator disguise should currently be shown. */
+export function isDisguiseVisibleSync(): boolean {
+  return cachedEnabled && !unlockedForSession;
 }
 
 /** True after initial AsyncStorage hydration finishes. */
@@ -43,7 +49,7 @@ export function isProtectMyLoveHydrated(): boolean {
   return hydrated;
 }
 
-/** Subscribes to changes in "Protect my love" (enabled/disabled). */
+/** Subscribes to changes in disguise visibility (true = show Calculator). */
 export function subscribeProtectMyLove(listener: Listener): () => void {
   listeners.add(listener);
   return () => {
@@ -55,14 +61,21 @@ export function subscribeProtectMyLove(listener: Listener): () => void {
 export async function loadProtectMyLoveState(): Promise<boolean> {
   try {
     const raw = await AsyncStorage.getItem(ENABLED_KEY);
-    const enabled = raw === 'true';
+    cachedEnabled = raw === 'true';
     hydrated = true;
-    emit(enabled);
-    return enabled;
+    emit();
+    return cachedEnabled;
   } catch {
     hydrated = true;
     return cachedEnabled;
   }
+}
+
+/** Re-locks the Calculator disguise when the user exits or backgrounds NearUs. */
+export function relockProtectMyLove(): void {
+  if (!cachedEnabled || !unlockedForSession) return;
+  unlockedForSession = false;
+  emit();
 }
 
 /** Validates that a secret calculator unlock number is 4–12 ASCII digits. */
@@ -90,8 +103,10 @@ export async function enableProtectMyLove(pin: string, userId?: string | null): 
     AsyncStorage.setItem(ENABLED_KEY, 'true'),
   ]);
 
+  cachedEnabled = true;
+  unlockedForSession = false;
   hydrated = true;
-  emit(true);
+  emit();
 
   if (userId) {
     void saveCloudAppSettings(userId, { discreet_notifications: true });
@@ -100,10 +115,10 @@ export async function enableProtectMyLove(pin: string, userId?: string | null): 
 
 /**
  * Verifies a candidate number typed before "=" in the Calculator disguise.
- * When it matches, turns OFF "Protect my love", clears the local PIN hash,
- * restores normal notification text on Supabase, and returns true.
+ * When it matches, unlocks NearUs for the current session ONLY — "Protect my love"
+ * stays ON until toggled off in Settings, so exiting/clearing recents shows Calculator again.
  */
-export async function verifyAndUnlockProtectMyLove(candidate: string, userId?: string | null): Promise<boolean> {
+export async function verifyAndUnlockProtectMyLove(candidate: string): Promise<boolean> {
   const clean = candidate.trim();
   if (!/^\d{4,12}$/.test(clean)) return false;
 
@@ -116,11 +131,12 @@ export async function verifyAndUnlockProtectMyLove(candidate: string, userId?: s
   const actualHash = await hashPin(salt, clean);
   if (actualHash !== expectedHash) return false;
 
-  await disableProtectMyLove(userId);
+  unlockedForSession = true;
+  emit();
   return true;
 }
 
-/** Turns OFF "Protect my love" and restores normal NearUs notifications. */
+/** Turns OFF "Protect my love" permanently (from Settings) and restores normal notifications. */
 export async function disableProtectMyLove(userId?: string | null): Promise<void> {
   await Promise.all([
     AsyncStorage.setItem(ENABLED_KEY, 'false'),
@@ -128,8 +144,10 @@ export async function disableProtectMyLove(userId?: string | null): Promise<void
     SecureStore.deleteItemAsync(PIN_HASH_KEY).catch(() => undefined),
   ]);
 
+  cachedEnabled = false;
+  unlockedForSession = false;
   hydrated = true;
-  emit(false);
+  emit();
 
   if (userId) {
     void saveCloudAppSettings(userId, { discreet_notifications: false });

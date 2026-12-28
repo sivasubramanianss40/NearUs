@@ -31,9 +31,11 @@ import { startCallRingtone, stopCallRingtone } from '@/services/callRingtone';
 import { syncWidgetAuth } from '@/services/widget';
 import { syncKeepScreenOn } from '@/services/keepAwake';
 import {
+  isDisguiseVisibleSync,
   isProtectMyLoveEnabledSync,
   isProtectMyLoveHydrated,
   loadProtectMyLoveState,
+  relockProtectMyLove,
   subscribeProtectMyLove,
 } from '@/services/protectMyLove';
 import { CalculatorDisguise } from '@/components/CalculatorDisguise';
@@ -333,7 +335,7 @@ export default function RootLayout() {
   const [bootReady, setBootReady] = useState(() => isBootReady());
   const [showPreloader, setShowPreloader] = useState(() => !isBootReady());
   const [protectLoaded, setProtectLoaded] = useState(() => isProtectMyLoveHydrated());
-  const [protectEnabled, setProtectEnabled] = useState(() => isProtectMyLoveEnabledSync());
+  const [protectVisible, setProtectVisible] = useState(() => isDisguiseVisibleSync());
   const [sessionUserId, setSessionUserId] = useState<string | null>(null);
   const [activeCall, setActiveCall] = useState<ActiveCallOverlay | null>(() => getActiveCallOverlay());
   const onEmergencyRoute = pathname.startsWith('/emergency');
@@ -341,15 +343,24 @@ export default function RootLayout() {
   useEffect(() => subscribeCallOverlay(setActiveCall), []);
 
   useEffect(() => {
-    const unsub = subscribeProtectMyLove((enabled) => {
-      setProtectEnabled(enabled);
+    const unsub = subscribeProtectMyLove((visible) => {
+      setProtectVisible(visible);
       setProtectLoaded(true);
     });
-    void loadProtectMyLoveState().then((enabled) => {
-      setProtectEnabled(enabled);
+    void loadProtectMyLoveState().then(() => {
+      setProtectVisible(isDisguiseVisibleSync());
       setProtectLoaded(true);
     });
-    return unsub;
+    // Re-lock to Calculator whenever user exits/backgrounds the app while Protect my love is ON.
+    const appSub = AppState.addEventListener('change', (state) => {
+      if (state === 'background') {
+        relockProtectMyLove();
+      }
+    });
+    return () => {
+      unsub();
+      appSub.remove();
+    };
   }, []);
 
   useEffect(() => {
@@ -554,10 +565,10 @@ export default function RootLayout() {
             onClose={closeCallOverlay}
           />
         ) : null}
-        {protectLoaded && protectEnabled && !onEmergencyRoute ? (
+        {protectLoaded && protectVisible && !onEmergencyRoute ? (
           <CalculatorDisguise
             userId={sessionUserId}
-            onUnlocked={() => setProtectEnabled(false)}
+            onUnlocked={() => setProtectVisible(false)}
           />
         ) : null}
         <EmergencyCallAlert />
@@ -566,7 +577,7 @@ export default function RootLayout() {
         {!protectLoaded ? (
           <View style={[StyleSheet.absoluteFillObject, { backgroundColor: colors.background }]} pointerEvents="none" />
         ) : null}
-        {protectLoaded && !protectEnabled && showPreloader ? (
+        {protectLoaded && !protectVisible && showPreloader ? (
           <NearUsPreloader
             ready={bootReady}
             minDurationMs={350}

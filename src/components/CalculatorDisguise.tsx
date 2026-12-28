@@ -139,8 +139,9 @@ export function CalculatorDisguise({ userId, onUnlocked }: CalculatorDisguisePro
 
     // Secret unlock check: only when a plain number was typed with no pending operator.
     if (operator === null && /^\d{4,12}$/.test(rawEntered)) {
-      void verifyAndUnlockProtectMyLove(rawEntered, userId).then((unlocked) => {
+      void verifyAndUnlockProtectMyLove(rawEntered).then((unlocked) => {
         if (unlocked) {
+          handleClear();
           onUnlocked();
         }
       });

@@ -28,11 +28,11 @@ import {
 import { getShakeSosEnabled, isBatteryUnrestricted, openVendorAutostartSettings, requestUnrestrictedBattery, setShakeSosEnabled } from '@/services/shakeSos';
 import { getKeepScreenOnEnabled, setKeepScreenOnEnabled } from '@/services/keepAwake';
 import {
+  disableProtectMyLove,
   enableProtectMyLove,
   isProtectMyLoveEnabledSync,
   isValidProtectPin,
   loadProtectMyLoveState,
-  subscribeProtectMyLove,
 } from '@/services/protectMyLove';
 import { checkForAppUpdates, getInstalledAppInfo } from '@/services/appUpdates';
 import { loadCloudAppSettings, saveCloudAppSettings } from '@/services/cloudSettings';
@@ -275,7 +275,6 @@ export default function SettingsScreen() {
     void getQuickBarEnabled().then((value) => { if (active) setQuickBarOn(value); }).catch(() => undefined);
     void getShakeSosEnabled().then((value) => { if (active) setShakeSosOn(value); }).catch(() => undefined);
     void loadProtectMyLoveState().then((value) => { if (active) setProtectOn(value); }).catch(() => undefined);
-    const unsubProtect = subscribeProtectMyLove((value) => { if (active) setProtectOn(value); });
     void getKeepScreenOnEnabled().then((value) => { if (active) setKeepScreenOn(value); }).catch(() => undefined);
     void isBatteryUnrestricted().then((value) => { if (active) setBatteryUnrestricted(value); }).catch(() => undefined);
     void getPushRegistrationStatus().then((status) => { if (active) setPushStatus(status); }).catch(() => undefined);
@@ -296,7 +295,7 @@ export default function SettingsScreen() {
         }
       })
       .catch(() => undefined);
-    return () => { active = false; unsubProtect(); };
+    return () => { active = false; };
   }, []));
 
   async function handleEnableOrTestPush() {
@@ -378,10 +377,18 @@ export default function SettingsScreen() {
   function handleToggleProtectMyLove(enabled: boolean) {
     tapHaptic();
     if (!enabled) {
-      Alert.alert(
-        'Unlock from Calculator',
-        'When Protect my love is active, open the Calculator screen, enter your secret number, and tap = to unlock and turn it off.',
-      );
+      void (async () => {
+        setProtectBusy(true);
+        try {
+          await disableProtectMyLove(userId);
+          setProtectOn(false);
+          successHaptic();
+        } catch (error) {
+          Alert.alert('Could not turn off', error instanceof Error ? error.message : 'Please try again.');
+        } finally {
+          setProtectBusy(false);
+        }
+      })();
       return;
     }
     if (!shakeSosOn) {
@@ -1228,7 +1235,7 @@ export default function SettingsScreen() {
                   title="Protect my love"
                   detail={
                     protectOn
-                      ? 'Active · enter your number and press = in Calculator to turn off.'
+                      ? 'Active · stays hidden on exit until you turn this off here.'
                       : shakeSosOn
                         ? 'Hides NearUs as a calculator and masks non-emergency alerts.'
                         : 'Requires Shake to confirm SOS to be turned on first.'
@@ -1385,7 +1392,7 @@ export default function SettingsScreen() {
             </View>
 
             <Text style={styles.modalBody}>
-              Choose a secret number (4–12 digits). NearUs will reopen as a normal Calculator. Enter this number and tap = to unlock and turn Protect my love off.{'\n\n'}
+              Choose a secret number (4–12 digits). NearUs will show a normal Calculator every time you open or exit the app — enter this number and tap = to unlock it for that session. It stays protected until you turn this option off in Settings.{'\n\n'}
               Non-emergency notifications will only say “You got a notification from NearUs”. Emergency SOS and Shake Guard keep working normally.
             </Text>
 

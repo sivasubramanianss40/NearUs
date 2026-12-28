@@ -291,19 +291,43 @@ export default function HomeScreen() {
       const user = await resolveConnectedUser();
       if (!user) { setRefreshing(false); return; }
 
-      const profile = await loadOrCreateProfile(user);
-      const currentPairing = await loadPairing(user.id).catch(() => null);
+      // Fetch profile and pairing in parallel (saves a full sequential round-trip on every refresh).
+      const cachedPair = cacheRef.current?.pairing;
+      const cachedCoupleId = cachedPair?.id ?? null;
+      const cachedPartnerId = cacheRef.current?.partnerId ?? null;
+
+      const [profile, currentPairing, earlyHb, earlyLoc, earlyMem, earlyProtect, earlyMeetup] = await Promise.all([
+        loadOrCreateProfile(user),
+        loadPairing(user.id).catch(() => null),
+        cachedCoupleId ? loadRecentHeartbeats(cachedCoupleId).catch(() => null) : Promise.resolve(null),
+        cachedCoupleId && cachedPartnerId ? loadSharedLocations(user.id, cachedPartnerId).catch(() => null) : Promise.resolve(null),
+        cachedCoupleId ? loadMemories(cachedCoupleId).catch(() => null) : Promise.resolve(null),
+        cachedCoupleId ? fetchPartnerProtectStatus() : Promise.resolve(null),
+        cachedCoupleId ? loadMeetupState(cachedCoupleId).catch(() => null) : Promise.resolve(null),
+      ]);
       const pId = currentPairing
         ? (currentPairing.pairing.user_one === user.id ? currentPairing.pairing.user_two : currentPairing.pairing.user_one)
         : null;
+      const samePair = Boolean(currentPairing && currentPairing.pairing.id === cachedCoupleId && pId === cachedPartnerId);
 
-      const [myAv, pAv, recent, locPoints, memRows, partnerDiscreet] = await Promise.all([
+      const [myAv, pAv, recent, locPoints, memRows, partnerDiscreet, meetState] = await Promise.all([
         getAvatarUrl(profile.avatar_url),
         getAvatarUrl(currentPairing?.partner.avatar_url),
-        currentPairing ? loadRecentHeartbeats(currentPairing.pairing.id).catch(() => []) : Promise.resolve([]),
-        currentPairing && pId ? loadSharedLocations(user.id, pId).catch(() => []) : Promise.resolve([]),
-        currentPairing ? loadMemories(currentPairing.pairing.id).catch(() => []) : Promise.resolve([]),
-        currentPairing ? fetchPartnerProtectStatus() : Promise.resolve(false),
+        samePair && earlyHb !== null
+          ? Promise.resolve(earlyHb)
+          : currentPairing ? loadRecentHeartbeats(currentPairing.pairing.id).catch(() => []) : Promise.resolve([]),
+        samePair && earlyLoc !== null
+          ? Promise.resolve(earlyLoc)
+          : currentPairing && pId ? loadSharedLocations(user.id, pId).catch(() => []) : Promise.resolve([]),
+        samePair && earlyMem !== null
+          ? Promise.resolve(earlyMem)
+          : currentPairing ? loadMemories(currentPairing.pairing.id).catch(() => []) : Promise.resolve([]),
+        samePair && earlyProtect !== null
+          ? Promise.resolve(earlyProtect)
+          : currentPairing ? fetchPartnerProtectStatus() : Promise.resolve(false),
+        samePair && earlyMeetup !== null
+          ? Promise.resolve(earlyMeetup)
+          : currentPairing ? loadMeetupState(currentPairing.pairing.id).catch(() => null) : Promise.resolve(null),
       ]);
 
       const mine = locPoints.find((p) => p.user_id === user.id);
@@ -349,6 +373,7 @@ export default function HomeScreen() {
       setDistKm(computedDist);
       setPartnerLastSeen(lastSeen);
       setPartnerProtectOn(partnerDiscreet);
+      if (meetState) setMeetupState(meetState);
       setOfflineSaved(false);
       setAccountLoaded(true);
 
@@ -377,7 +402,6 @@ export default function HomeScreen() {
 
       if (currentPairing && pId) {
         void syncForegroundLocationIfAllowed(user.id, pId);
-        await loadMeetupState(currentPairing.pairing.id).then(setMeetupState).catch(() => undefined);
       }
     } catch {
       setOfflineSaved(true);
@@ -458,6 +482,7 @@ export default function HomeScreen() {
       if (coupleId) {
         void loadMeetupState(coupleId).then(setMeetupState).catch(() => undefined);
         void loadRecentHeartbeats(coupleId).then(setHeartbeats).catch(() => undefined);
+        void fetchPartnerProtectStatus().then(setPartnerProtectOn).catch(() => undefined);
         if (partnerId && supabase) {
           void supabase
             .from('profiles')

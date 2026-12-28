@@ -144,8 +144,10 @@ export default function ConnectScreen() {
     try {
       const user = await resolveConnectedUser();
       if (!user) return;
-      const profile = await loadOrCreateProfile(user);
-      const currentPairing = await loadPairing(user.id).catch(() => null);
+      const [profile, currentPairing] = await Promise.all([
+        loadOrCreateProfile(user),
+        loadPairing(user.id).catch(() => null),
+      ]);
       const pId = currentPairing
         ? (currentPairing.pairing.user_one === user.id ? currentPairing.pairing.user_two : currentPairing.pairing.user_one)
         : null;
